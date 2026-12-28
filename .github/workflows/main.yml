@@ -1,4 +1,4 @@
-name: Select Microservice CI Build
+name: Local Windows Runner CI Build
 
 on:
   workflow_dispatch:
@@ -12,29 +12,39 @@ on:
           - 'src/EMS.EmployeeService'
           - 'src/EMS.SkillService'
           - 'src/EMS.Gateway'
-          # Future mein koi aur service add karein toh neeche folder path likh dein:
-          # - 'src/EMS.NewService'
 
 jobs:
   build-selected-service:
-    runs-on: ubuntu-latest
+    # Seedha aapke DTCIPLJBR303 Windows runner par chalega
+    runs-on: [self-hosted, Windows, X64, DTCIPLJBR303]
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup .NET SDK
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '9.0.x'
-
-      - name: Find .csproj & Build Selected Service via MSBuild
+      - name: Build Selected Service on Local Runner
+        shell: powershell
         run: |
-          CSPROJ=$(find "${{ github.event.inputs.service_folder }}" -name "*.csproj" | head -n 1)
-          if [ -z "$CSPROJ" ]; then
-            echo "Error: Koi .csproj file nahi mili is folder mein: ${{ github.event.inputs.service_folder }}"
-            exit 1
-          fi
-          echo "Found Project: $CSPROJ"
-          dotnet msbuild "$CSPROJ" -t:Restore,Build -p:Configuration=Release
+          $folder = "${{ github.event.inputs.service_folder }}"
+          Write-Host "Running on Machine: $env:COMPUTERNAME"
+          Write-Host "Selected Service: $folder"
+          Write-Host "Code Stored At: $env:GITHUB_WORKSPACE\$folder"
 
+          # Pehle API ya Gateway wala main .csproj dhoondhega
+          $csproj = Get-ChildItem -Path $folder -Filter "*.csproj" -Recurse | Where-Object { $_.Name -match "API|Gateway" } | Select-Object -First 1
+
+          # Agar API/Gateway naam se na mile toh pehla .csproj uthayega
+          if (-not $csproj) {
+            $csproj = Get-ChildItem -Path $folder -Filter "*.csproj" -Recurse | Select-Object -First 1
+          }
+
+          if (-not $csproj) {
+            Write-Error "Koi .csproj file nahi mili: $folder"
+            exit 1
+          }
+
+          Write-Host "Building Project: $($csproj.FullName)"
+          dotnet msbuild $csproj.FullName -t:Restore,Build -p:Configuration=Release
+
+          Write-Host "--- Generated Build Files (DLLs) ---"
+          Get-ChildItem -Path $folder -Filter "*.dll" -Recurse | Where-Object { $_.FullName -match "\\bin\\Release\\" } | Select-Object -ExpandProperty FullName
