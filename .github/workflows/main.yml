@@ -1,201 +1,300 @@
 
-name: Local Windows Runner CI Build
+name: EMS Selected Service Build and IIS Deployment
 
 on:
   workflow_dispatch:
     inputs:
-      service_folder:
-        description: 'Select Microservice to Build'
+      service:
+        description: "Select Service / Project"
         required: true
         type: choice
-        default: 'src/EMS.EmployeeService'
         options:
-          - 'src/EMS.EmployeeService'
-          - 'src/EMS.SkillService'
-          - 'src/EMS.APIGateway'
+          - EMS.EmployeeService
+          - EMS.SkillService
+          - EMS.APIGateway
+
+      action:
+        description: "Select Pipeline Action"
+        required: true
+        type: choice
+        default: "Build Only"
+        options:
+          - Build Only
+          - Build + Deploy to IIS
+
+      iis_application:
+        description: "Select IIS Application"
+        required: true
+        type: choice
+        options:
+          - EMSPUBLISHEmployeeService
+          - EMSPublishSkillService
+
+permissions:
+  contents: read
 
 jobs:
   build-selected-service:
-
-    runs-on: [self-hosted, Windows, X64]
+    runs-on: [self-hosted, Windows]
 
     steps:
-
-      # ==========================================
-      # 1. CHECKOUT ROOT SOLUTION + SELECTED SERVICE
-      # ==========================================
-
-      - name: Checkout Selected Service Only
+      # -----------------------------------------
+      # 1. CHECKOUT SELECTED SERVICE
+      # -----------------------------------------
+      - name: Checkout Selected Service
         uses: actions/checkout@v4
         with:
-          fetch-depth: 1
           sparse-checkout: |
             /EMS.slnx
-            /${{ inputs.service_folder }}/
+            /src/${{ inputs.service }}/
           sparse-checkout-cone-mode: false
 
-      # ==========================================
-      # 2. VERIFY SELECTED SERVICE
-      # ==========================================
-
-      - name: Verify Selected Service
+      # -----------------------------------------
+      # 2. FIND SELECTED CSPROJ
+      # -----------------------------------------
+      - name: Detect Selected Project
         shell: powershell
+        env:
+          SERVICE: ${{ inputs.service }}
         run: |
+          $ErrorActionPreference = "Stop"
 
-          $folder = "${{ inputs.service_folder }}"
-          $serviceName = Split-Path $folder -Leaf
+          $servicePath = Join-Path $env:GITHUB_WORKSPACE "src\$env:SERVICE"
 
-          Write-Host "=================================="
-          Write-Host "Machine: $env:COMPUTERNAME"
-          Write-Host "Selected Service: $serviceName"
-          Write-Host "Service Path: $env:GITHUB_WORKSPACE\$folder"
-          Write-Host "=================================="
-
-          # Verify root solution
-          if (!(Test-Path "$env:GITHUB_WORKSPACE\EMS.slnx")) {
-              Write-Error "Root EMS.slnx not found!"
-              exit 1
+          if (!(Test-Path $servicePath)) {
+              throw "Selected service folder not found: $servicePath"
           }
 
-          # Verify selected service
-          if (!(Test-Path "$env:GITHUB_WORKSPACE\$folder")) {
-              Write-Error "Selected service folder not found!"
-              exit 1
-          }
-
-          Write-Host "Root Solution Checkout Successful"
-          Write-Host "Selected Service Checkout Successful"
-
-          Write-Host "Available Checkout Folders:"
-
-          Get-ChildItem $env:GITHUB_WORKSPACE -Directory -Recurse |
-              Select-Object -ExpandProperty FullName
-
-      # ==========================================
-      # 3. FIND SELECTED SERVICE PROJECT
-      # ==========================================
-
-      - name: Find Selected Service Project
-        id: find-project
-        shell: powershell
-        run: |
-
-          $folder = "${{ inputs.service_folder }}"
-          $serviceName = Split-Path $folder -Leaf
-
-          $projects = @(
-              Get-ChildItem -Path $folder `
-                  -Filter "*.csproj" -Recurse
-          )
+          $projects = @(Get-ChildItem $servicePath -Filter "*.csproj" -Recurse)
 
           if ($projects.Count -eq 0) {
-              Write-Error "No .csproj found in $folder"
-              exit 1
+              throw "No csproj found in $servicePath"
           }
 
-          Write-Host "Available Projects:"
+          $project = $projects | Where-Object {
+              $_.Name -eq "$($env:SERVICE).API.csproj"
+          } | Select-Object -First 1
 
-          $projects | ForEach-Object {
-              Write-Host $_.FullName
+          if (!$project) {
+              $project = $projects | Where-Object {
+                  $_.Name -eq "$($env:SERVICE).csproj"
+              } | Select-Object -First 1
           }
 
-          # First preference: Exact service project name
-          $csproj = $projects |
-              Where-Object {
-                  $_.BaseName -eq $serviceName
-              } |
-              Select-Object -First 1
-
-          # Second preference: API or Gateway project
-          if (!$csproj) {
-              $csproj = $projects |
-                  Where-Object {
-                      $_.BaseName -match '(?i)\.(API|Gateway)$'
-                  } |
-                  Select-Object -First 1
+          if (!$project) {
+              $project = $projects | Where-Object {
+                  $_.Name -match "API.*\.csproj$"
+              } | Select-Object -First 1
           }
 
-          # Third preference: Single project
-          if (!$csproj -and $projects.Count -eq 1) {
-              $csproj = $projects[0]
+          if (!$project -and $projects.Count -eq 1) {
+              $project = $projects[0]
           }
 
-          if (!$csproj) {
-              Write-Host "Available projects:"
-              $projects | ForEach-Object {
-                  Write-Host $_.FullName
-              }
-
-              Write-Error "Unable to identify main service project."
-              exit 1
+          if (!$project) {
+              throw "Unable to identify API project. Found: $($projects.Name -join ', ')"
           }
 
-          Write-Host "=================================="
-          Write-Host "SELECTED PROJECT:"
-          Write-Host $csproj.FullName
-          Write-Host "=================================="
+          Write-Host "Selected Service: $env:SERVICE"
+          Write-Host "Selected Project: $($project.FullName)"
 
-          "PROJECT_PATH=$($csproj.FullName)" |
+          "PROJECT_PATH=$($project.FullName)" |
               Out-File -FilePath $env:GITHUB_ENV -Append
 
-      # ==========================================
-      # 4. BUILD ONLY SELECTED SERVICE
-      # ==========================================
+      # -----------------------------------------
+      # 3. VERIFY DOTNET SDK
+      # -----------------------------------------
+      - name: Verify .NET SDK
+        shell: powershell
+        run: |
+          dotnet --list-sdks
+          dotnet --version
 
+          $sdk = dotnet --version
+          if ($sdk -notmatch "^10\.") {
+              throw ".NET 10 SDK is required. Active SDK: $sdk"
+          }
+
+      # -----------------------------------------
+      # 4. BUILD SELECTED PROJECT
+      # -----------------------------------------
       - name: Build Selected Service
         shell: powershell
         run: |
+          $ErrorActionPreference = "Stop"
 
           Write-Host "=================================="
           Write-Host "BUILD STARTED"
           Write-Host "=================================="
 
-          Write-Host "Solution: EMS.slnx"
-          Write-Host "Project: $env:PROJECT_PATH"
-
           dotnet build "$env:PROJECT_PATH" `
-              --configuration Release `
-              --verbosity minimal
+            --configuration Release `
+            --verbosity minimal
 
           if ($LASTEXITCODE -ne 0) {
-              Write-Error "Build Failed!"
-              exit 1
+              throw "Build failed."
           }
 
-          Write-Host "=================================="
           Write-Host "BUILD SUCCESSFUL"
-          Write-Host "=================================="
 
-      # ==========================================
-      # 5. SHOW GENERATED DLL FILES
-      # ==========================================
-
-      - name: Show Build Output
+      # -----------------------------------------
+      # 5. PUBLISH SELECTED PROJECT
+      # -----------------------------------------
+      - name: Publish Selected Service
+        if: ${{ inputs.action == 'Build + Deploy to IIS' }}
         shell: powershell
         run: |
+          $ErrorActionPreference = "Stop"
 
-          $folder = "${{ inputs.service_folder }}"
+          $publishDir = Join-Path $env:RUNNER_TEMP "EMS-Publish"
 
-          Write-Host "=================================="
-          Write-Host "Generated Release DLL Files:"
-          Write-Host "=================================="
-
-          $dllFiles = @(
-              Get-ChildItem -Path $folder `
-                  -Filter "*.dll" `
-                  -Recurse |
-                  Where-Object {
-                      $_.FullName -match '\\bin\\Release\\'
-                  }
-          )
-
-          if ($dllFiles.Count -eq 0) {
-              Write-Host "No Release DLL files found."
+          if (Test-Path $publishDir) {
+              Remove-Item $publishDir -Recurse -Force
           }
-          else {
-              $dllFiles | ForEach-Object {
-                  Write-Host $_.FullName
+
+          New-Item -ItemType Directory -Path $publishDir -Force | Out-Null
+
+          dotnet publish "$env:PROJECT_PATH" `
+            --configuration Release `
+            --no-build `
+            --output $publishDir
+
+          if ($LASTEXITCODE -ne 0) {
+              throw "Publish failed."
+          }
+
+          "PUBLISH_DIR=$publishDir" |
+            Out-File -FilePath $env:GITHUB_ENV -Append
+
+          Write-Host "Publish completed: $publishDir"
+
+      # -----------------------------------------
+      # 6. DEPLOY TO SELECTED IIS APPLICATION
+      # -----------------------------------------
+      - name: Deploy to IIS
+        if: ${{ inputs.action == 'Build + Deploy to IIS' }}
+        shell: powershell
+        env:
+          IIS_APPLICATION: ${{ inputs.iis_application }}
+          IIS_EMPLOYEE_PATH: ${{ vars.IIS_EMPLOYEE_PATH }}
+          IIS_SKILL_PATH: ${{ vars.IIS_SKILL_PATH }}
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          # Prevent accidental deployment to the wrong application.
+          if (
+              $env:SERVICE -eq "EMS.EmployeeService" -and
+              $env:IIS_APPLICATION -ne "EMSPUBLISHEmployeeService"
+          ) {
+              throw "EmployeeService must deploy to EMSPUBLISHEmployeeService."
+          }
+
+          if (
+              $env:SERVICE -eq "EMS.SkillService" -and
+              $env:IIS_APPLICATION -ne "EMSPublishSkillService"
+          ) {
+              throw "SkillService must deploy to EMSPublishSkillService."
+          }
+
+          if ($env:SERVICE -eq "EMS.APIGateway") {
+              throw "IIS mapping for EMS.APIGateway is not configured yet."
+          }
+
+          # Select physical path and application pool.
+          switch ($env:IIS_APPLICATION) {
+
+              "EMSPUBLISHEmployeeService" {
+                  $destination = $env:IIS_EMPLOYEE_PATH
+                  $appPool = "EMSEmployeeServicePool"
+              }
+
+              "EMSPublishSkillService" {
+                  $destination = $env:IIS_SKILL_PATH
+                  $appPool = "EMSSkillServicePool"
+              }
+
+              default {
+                  throw "Unknown IIS application."
               }
           }
 
-          Write-Host "Build Output Completed"
+          if ([string]::IsNullOrWhiteSpace($destination)) {
+              throw "IIS physical path variable is empty."
+          }
+
+          if (!(Test-Path $destination)) {
+              throw "IIS destination folder does not exist: $destination"
+          }
+
+          if (!(Test-Path $env:PUBLISH_DIR)) {
+              throw "Publish folder not found."
+          }
+
+          Import-Module WebAdministration -ErrorAction Stop
+
+          if (!(Test-Path "IIS:\AppPools\$appPool")) {
+              throw "IIS application pool not found: $appPool"
+          }
+
+          Write-Host "=================================="
+          Write-Host "IIS DEPLOYMENT STARTED"
+          Write-Host "Application: $env:IIS_APPLICATION"
+          Write-Host "App Pool: $appPool"
+          Write-Host "Destination: $destination"
+          Write-Host "=================================="
+
+          try {
+              $poolState = (Get-WebAppPoolState -Name $appPool).Value
+
+              if ($poolState -eq "Started") {
+                  Stop-WebAppPool -Name $appPool
+                  Start-Sleep -Seconds 3
+              }
+
+              # Copy published files. Do not delete existing files.
+              robocopy "$env:PUBLISH_DIR" "$destination" /E /COPY:DAT /R:3 /W:5 /NFL /NDL /NP
+
+              $copyCode = $LASTEXITCODE
+
+              # Robocopy exit codes below 8 indicate success.
+              if ($copyCode -ge 8) {
+                  throw "Robocopy failed with exit code $copyCode"
+              }
+
+              Write-Host "Deployment files copied successfully."
+          }
+          finally {
+              $poolState = (Get-WebAppPoolState -Name $appPool).Value
+
+              if ($poolState -ne "Started") {
+                  Start-WebAppPool -Name $appPool
+              }
+
+              Write-Host "IIS Application Pool started: $appPool"
+          }
+
+          Write-Host "=================================="
+          Write-Host "DEPLOYMENT SUCCESSFUL"
+          Write-Host "=================================="
+
+      # -----------------------------------------
+      # 7. FINAL STATUS
+      # -----------------------------------------
+      - name: Pipeline Summary
+        if: always()
+        shell: powershell
+        env:
+          SERVICE: ${{ inputs.service }}
+          ACTION: ${{ inputs.action }}
+          IIS_APPLICATION: ${{ inputs.iis_application }}
+        run: |
+          Write-Host "=================================="
+          Write-Host "EMS PIPELINE SUMMARY"
+          Write-Host "Service: $env:SERVICE"
+          Write-Host "Action: $env:ACTION"
+
+          if ($env:ACTION -eq "Build + Deploy to IIS") {
+              Write-Host "IIS Application: $env:IIS_APPLICATION"
+          }
+
+          Write-Host "=================================="
