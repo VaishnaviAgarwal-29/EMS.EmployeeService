@@ -1,0 +1,5 @@
+dotnet ef database update --project "src/EMS.EmployeeService/EMS.EmployeeService.Infrastructure/EMS.EmployeeService.Infrastructure.csproj" --startup-project "src/EMS.EmployeeService/EMS.EmployeeService.API/EMS.EmployeeService.API.csproj"
+
+
+
+https://localhost:7131/swagger/index.html

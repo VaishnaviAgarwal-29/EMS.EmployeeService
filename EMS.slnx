@@ -1,0 +1,24 @@
+<Solution>
+  <Folder Name="/src/" />
+  <Folder Name="/src/EMS.ApiGateway/" />
+  <Folder Name="/src/EMS.ClientDemandService/" />
+  <Folder Name="/src/EMS.EmployeeService/">
+    <Project Path="src/EMS.EmployeeService/EMS.EmployeeService.API/EMS.EmployeeService.API.csproj" />
+    <Project Path="src/EMS.EmployeeService/EMS.EmployeeService.Application/EMS.EmployeeService.Application.csproj" />
+    <Project Path="src/EMS.EmployeeService/EMS.EmployeeService.Domain/EMS.EmployeeService.Domain.csproj" />
+    <Project Path="src/EMS.EmployeeService/EMS.EmployeeService.Infrastructure/EMS.EmployeeService.Infrastructure.csproj" />
+  </Folder>
+  <Folder Name="/src/EMS.IdentityService/" />
+  <Folder Name="/src/EMS.ResourceAllocationService/" />
+  <Folder Name="/src/EMS.SkillService/">
+    <Project Path="src/EMS.SkillService/EMS.SkillService.API/EMS.SkillService.API.csproj" Id="adf48b5e-f954-486e-a20e-a1fdbf75416d" />
+    <Project Path="src/EMS.SkillService/EMS.SkillService.Application/EMS.SkillService.Application.csproj" Id="c2f5a35a-305d-4160-8b94-7ecd67313f8f" />
+    <Project Path="src/EMS.SkillService/EMS.SkillService.Domain/EMS.SkillService.Domain.csproj" Id="ef627d7c-6794-4f16-ab03-c0de7727b7b5" />
+    <Project Path="src/EMS.SkillService/EMS.SkillService.Infrastructure/EMS.SkillService.Infrastructure.csproj" Id="44b7294f-b0a2-4eec-8c4f-259c7b57d9e8" />
+  </Folder>
+  <Folder Name="/src/Shared/" />
+  <Folder Name="/src/Shared/EMS.Shared.Common/" />
+  <Folder Name="/src/Shared/EMS.Shared.Contracts/" />
+  <Folder Name="/src/Shared/EMS.Shared.Observability/" />
+  <Folder Name="/tests/" />
+</Solution>

@@ -1,0 +1,26 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Text;
+
+namespace EMS.EmployeeService.Application.Employees.Commands
+{
+    public class UpdateEmployeeCommand
+    {
+        public string FirstName { get; set; } = string.Empty;
+
+        public string LastName { get; set; } = string.Empty;
+
+        public string WorkEmail { get; set; } = string.Empty;
+
+        public string Department { get; set; } = string.Empty;
+
+        public string Designation { get; set; } = string.Empty;
+
+        public DateOnly DateOfJoining { get; set; }
+
+        public Guid? ReportingManagerId { get; set; }
+    }
+}
+
+
+

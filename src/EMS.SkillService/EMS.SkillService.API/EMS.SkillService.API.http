@@ -1,0 +1,6 @@
+@EMS.SkillService.API_HostAddress = http://localhost:5170
+
+GET {{EMS.SkillService.API_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###
