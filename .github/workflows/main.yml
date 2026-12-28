@@ -1,4 +1,4 @@
-name: Local Windows CMD CI Build
+name: Local Windows Runner CI Build
 
 on:
   workflow_dispatch:
@@ -18,34 +18,38 @@ jobs:
     runs-on: [self-hosted, Windows, X64]
 
     steps:
-      - name: Checkout Code
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build Selected Project via MSBuild (CMD)
+      - name: Build Selected Service on Local Runner
         shell: cmd
         run: |
-          set "TARGET_DIR=${{ github.event.inputs.service_folder }}"
-          set "TARGET_DIR=%TARGET_DIR:/=\%"
-          echo Selected Microservice Folder: %TARGET_DIR%
+          set "FOLDER=${{ github.event.inputs.service_folder }}"
+          echo Running on Machine: %COMPUTERNAME%
+          echo Selected Service: %FOLDER%
+          echo Code Stored At: %GITHUB_WORKSPACE%\%FOLDER%
 
           set "CSPROJ="
-          for /r "%TARGET_DIR%" %%F in (*API*.csproj *Gateway*.csproj) do (
+          for /f "delims=" %%F in ('dir /s /b "%FOLDER%\*.csproj" 2^>nul ^| findstr /i "API Gateway"') do (
             if not defined CSPROJ set "CSPROJ=%%F"
           )
 
           if not defined CSPROJ (
-            for /r "%TARGET_DIR%" %%F in (*.csproj) do (
+            for /f "delims=" %%F in ('dir /s /b "%FOLDER%\*.csproj" 2^>nul') do (
               if not defined CSPROJ set "CSPROJ=%%F"
             )
           )
 
           if not defined CSPROJ (
-            echo Error: Koi .csproj file nahi mili %TARGET_DIR% mein!
+            echo Koi .csproj file nahi mili: %FOLDER% 1>&2
             exit /b 1
           )
 
           echo Building Project: %CSPROJ%
           dotnet msbuild "%CSPROJ%" -t:Restore,Build -p:Configuration=Release
+          if errorlevel 1 exit /b %errorlevel%
 
-          echo --- Generated Build DLLs ---
-          dir /s /b "%TARGET_DIR%\*.dll" | findstr "\\bin\\Release\\"
+          echo --- Generated Build Files (DLLs) ---
+          for /f "delims=" %%D in ('dir /s /b "%FOLDER%\*.dll" 2^>nul ^| findstr /i "\\bin\\Release\\"') do (
+            echo %%D
+          )
