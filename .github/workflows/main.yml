@@ -1,4 +1,4 @@
-name: Local Windows Runner CI Build
+name: Local Windows CMD CI Build
 
 on:
   workflow_dispatch:
@@ -15,36 +15,49 @@ on:
 
 jobs:
   build-selected-service:
-    # Seedha aapke DTCIPLJBR303 Windows runner par chalega
     runs-on: [self-hosted, Windows, X64]
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Build Selected Service on Local Runner
-        shell: powershell
+      - name: Clean & Download Repository via CMD
+        shell: cmd
         run: |
-          $folder = "${{ github.event.inputs.service_folder }}"
-          Write-Host "Running on Machine: $env:COMPUTERNAME"
-          Write-Host "Selected Service: $folder"
-          Write-Host "Code Stored At: $env:GITHUB_WORKSPACE\$folder"
+          echo Cleaning old workspace...
+          for /d %%D in (*) do rd /s /q "%%D"
+          del /f /q * 2>nul
 
-          # Pehle API ya Gateway wala main .csproj dhoondhega
-          $csproj = Get-ChildItem -Path $folder -Filter "*.csproj" -Recurse | Where-Object { $_.Name -match "API|Gateway" } | Select-Object -First 1
+          echo Downloading repo archive from GitHub...
+          curl -L -H "Authorization: token ${{ secrets.GITHUB_TOKEN }}" https://github.com{{ github.repository }}/zipball/${{ github.ref_name }} -o repo.zip
 
-          # Agar API/Gateway naam se na mile toh pehla .csproj uthayega
-          if (-not $csproj) {
-            $csproj = Get-ChildItem -Path $folder -Filter "*.csproj" -Recurse | Select-Object -First 1
-          }
+          echo Extracting using Windows tar...
+          tar -xf repo.zip --strip-components=1
+          del repo.zip
+          dir
 
-          if (-not $csproj) {
-            Write-Error "Koi .csproj file nahi mili: $folder"
-            exit 1
-          }
+      - name: Find .csproj & Build Selected Service via CMD
+        shell: cmd
+        run: |
+          set "TARGET_DIR=${{ github.event.inputs.service_folder }}"
+          set "TARGET_DIR=%TARGET_DIR:/=\%"
+          echo Selected Folder: %TARGET_DIR%
 
-          Write-Host "Building Project: $($csproj.FullName)"
-          dotnet msbuild $csproj.FullName -t:Restore,Build -p:Configuration=Release
+          set "CSPROJ="
+          for /r "%TARGET_DIR%" %%F in (*API*.csproj *Gateway*.csproj) do (
+            if not defined CSPROJ set "CSPROJ=%%F"
+          )
 
-          Write-Host "--- Generated Build Files (DLLs) ---"
-          Get-ChildItem -Path $folder -Filter "*.dll" -Recurse | Where-Object { $_.FullName -match "\\bin\\Release\\" } | Select-Object -ExpandProperty FullName
+          if not defined CSPROJ (
+            for /r "%TARGET_DIR%" %%F in (*.csproj) do (
+              if not defined CSPROJ set "CSPROJ=%%F"
+            )
+          )
+
+          if not defined CSPROJ (
+            echo Error: Koi .csproj file nahi mili %TARGET_DIR% mein!
+            exit /b 1
+          )
+
+          echo Building Project: %CSPROJ%
+          dotnet msbuild "%CSPROJ%" -t:Restore,Build -p:Configuration=Release
+
+          echo --- Generated DLLs ---
+          dir /s /b "%TARGET_DIR%\*.dll" | findstr "\\bin\\Release\\"
