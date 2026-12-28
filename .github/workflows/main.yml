@@ -16,7 +16,7 @@ on:
 jobs:
   build-selected-service:
     # Seedha aapke DTCIPLJBR303 Windows runner par chalega
-    runs-on: [self-hosted, Windows, X64, DTCIPLJBR303]
+    runs-on: [self-hosted, Windows, X64]
 
     steps:
       - name: Checkout repository
