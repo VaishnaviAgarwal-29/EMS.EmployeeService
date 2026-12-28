@@ -1,11 +1,11 @@
 
-name: EMS Selected Service Build and IIS Deployment
+name: EMS Build and IIS Deployment
 
 on:
   workflow_dispatch:
     inputs:
       service:
-        description: "Select Service / Project"
+        description: Select Service
         required: true
         type: choice
         options:
@@ -14,16 +14,16 @@ on:
           - EMS.APIGateway
 
       action:
-        description: "Select Pipeline Action"
+        description: Select Action
         required: true
         type: choice
-        default: "Build Only"
+        default: Build Only
         options:
           - Build Only
           - Build + Deploy to IIS
 
       iis_application:
-        description: "Select IIS Application"
+        description: Select IIS Application
         required: true
         type: choice
         options:
@@ -38,9 +38,8 @@ jobs:
     runs-on: [self-hosted, Windows]
 
     steps:
-      # -----------------------------------------
-      # 1. CHECKOUT SELECTED SERVICE
-      # -----------------------------------------
+
+      # 1. CHECKOUT
       - name: Checkout Selected Service
         uses: actions/checkout@v4
         with:
@@ -49,9 +48,7 @@ jobs:
             /src/${{ inputs.service }}/
           sparse-checkout-cone-mode: false
 
-      # -----------------------------------------
-      # 2. FIND SELECTED CSPROJ
-      # -----------------------------------------
+      # 2. DETECT PROJECT
       - name: Detect Selected Project
         shell: powershell
         env:
@@ -62,29 +59,29 @@ jobs:
           $servicePath = Join-Path $env:GITHUB_WORKSPACE "src\$env:SERVICE"
 
           if (!(Test-Path $servicePath)) {
-              throw "Selected service folder not found: $servicePath"
+              throw "Service folder not found: $servicePath"
           }
 
           $projects = @(Get-ChildItem $servicePath -Filter "*.csproj" -Recurse)
 
           if ($projects.Count -eq 0) {
-              throw "No csproj found in $servicePath"
+              throw "No csproj found."
           }
 
-          $project = $projects | Where-Object {
-              $_.Name -eq "$($env:SERVICE).API.csproj"
-          } | Select-Object -First 1
+          $project = $projects |
+              Where-Object { $_.Name -eq "$($env:SERVICE).API.csproj" } |
+              Select-Object -First 1
 
           if (!$project) {
-              $project = $projects | Where-Object {
-                  $_.Name -eq "$($env:SERVICE).csproj"
-              } | Select-Object -First 1
+              $project = $projects |
+                  Where-Object { $_.Name -eq "$($env:SERVICE).csproj" } |
+                  Select-Object -First 1
           }
 
           if (!$project) {
-              $project = $projects | Where-Object {
-                  $_.Name -match "API.*\.csproj$"
-              } | Select-Object -First 1
+              $project = $projects |
+                  Where-Object { $_.Name -match "API.*\.csproj$" } |
+                  Select-Object -First 1
           }
 
           if (!$project -and $projects.Count -eq 1) {
@@ -92,18 +89,16 @@ jobs:
           }
 
           if (!$project) {
-              throw "Unable to identify API project. Found: $($projects.Name -join ', ')"
+              throw "Unable to identify API project."
           }
 
           Write-Host "Selected Service: $env:SERVICE"
           Write-Host "Selected Project: $($project.FullName)"
 
           "PROJECT_PATH=$($project.FullName)" |
-              Out-File -FilePath $env:GITHUB_ENV -Append
+              Out-File $env:GITHUB_ENV -Append
 
-      # -----------------------------------------
-      # 3. VERIFY DOTNET SDK
-      # -----------------------------------------
+      # 3. VERIFY SDK
       - name: Verify .NET SDK
         shell: powershell
         run: |
@@ -111,21 +106,18 @@ jobs:
           dotnet --version
 
           $sdk = dotnet --version
+
           if ($sdk -notmatch "^10\.") {
               throw ".NET 10 SDK is required. Active SDK: $sdk"
           }
 
-      # -----------------------------------------
-      # 4. BUILD SELECTED PROJECT
-      # -----------------------------------------
+      # 4. BUILD
       - name: Build Selected Service
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
 
-          Write-Host "=================================="
-          Write-Host "BUILD STARTED"
-          Write-Host "=================================="
+          Write-Host "========== BUILD STARTED =========="
 
           dotnet build "$env:PROJECT_PATH" `
             --configuration Release `
@@ -137,9 +129,7 @@ jobs:
 
           Write-Host "BUILD SUCCESSFUL"
 
-      # -----------------------------------------
-      # 5. PUBLISH SELECTED PROJECT
-      # -----------------------------------------
+      # 5. PUBLISH
       - name: Publish Selected Service
         if: ${{ inputs.action == 'Build + Deploy to IIS' }}
         shell: powershell
@@ -152,7 +142,8 @@ jobs:
               Remove-Item $publishDir -Recurse -Force
           }
 
-          New-Item -ItemType Directory -Path $publishDir -Force | Out-Null
+          New-Item -ItemType Directory -Path $publishDir -Force |
+              Out-Null
 
           dotnet publish "$env:PROJECT_PATH" `
             --configuration Release `
@@ -164,24 +155,23 @@ jobs:
           }
 
           "PUBLISH_DIR=$publishDir" |
-            Out-File -FilePath $env:GITHUB_ENV -Append
+              Out-File $env:GITHUB_ENV -Append
 
-          Write-Host "Publish completed: $publishDir"
+          Write-Host "PUBLISH SUCCESSFUL: $publishDir"
 
-      # -----------------------------------------
-      # 6. DEPLOY TO SELECTED IIS APPLICATION
-      # -----------------------------------------
+      # 6. IIS DEPLOYMENT
       - name: Deploy to IIS
         if: ${{ inputs.action == 'Build + Deploy to IIS' }}
         shell: powershell
         env:
+          SERVICE: ${{ inputs.service }}
           IIS_APPLICATION: ${{ inputs.iis_application }}
           IIS_EMPLOYEE_PATH: ${{ vars.IIS_EMPLOYEE_PATH }}
           IIS_SKILL_PATH: ${{ vars.IIS_SKILL_PATH }}
         run: |
           $ErrorActionPreference = "Stop"
 
-          # Prevent accidental deployment to the wrong application.
+          # Validate service and IIS application mapping
           if (
               $env:SERVICE -eq "EMS.EmployeeService" -and
               $env:IIS_APPLICATION -ne "EMSPUBLISHEmployeeService"
@@ -197,10 +187,10 @@ jobs:
           }
 
           if ($env:SERVICE -eq "EMS.APIGateway") {
-              throw "IIS mapping for EMS.APIGateway is not configured yet."
+              throw "API Gateway IIS mapping is not configured."
           }
 
-          # Select physical path and application pool.
+          # Select IIS destination and pool
           switch ($env:IIS_APPLICATION) {
 
               "EMSPUBLISHEmployeeService" {
@@ -214,72 +204,78 @@ jobs:
               }
 
               default {
-                  throw "Unknown IIS application."
+                  throw "Invalid IIS application selected."
               }
           }
 
           if ([string]::IsNullOrWhiteSpace($destination)) {
-              throw "IIS physical path variable is empty."
+              throw "IIS physical path is empty."
           }
 
-          if (!(Test-Path $destination)) {
+          if (!(Test-Path $destination -PathType Container)) {
               throw "IIS destination folder does not exist: $destination"
           }
 
-          if (!(Test-Path $env:PUBLISH_DIR)) {
-              throw "Publish folder not found."
+          if (!(Test-Path $env:PUBLISH_DIR -PathType Container)) {
+              throw "Publish directory does not exist."
           }
 
+          Write-Host "Running as:"
+          whoami
+
+          # Load IIS module
           Import-Module WebAdministration -ErrorAction Stop
 
           if (!(Test-Path "IIS:\AppPools\$appPool")) {
               throw "IIS application pool not found: $appPool"
           }
 
-          Write-Host "=================================="
-          Write-Host "IIS DEPLOYMENT STARTED"
+          Write-Host "========== IIS DEPLOYMENT =========="
+          Write-Host "Service: $env:SERVICE"
           Write-Host "Application: $env:IIS_APPLICATION"
-          Write-Host "App Pool: $appPool"
+          Write-Host "Pool: $appPool"
           Write-Host "Destination: $destination"
-          Write-Host "=================================="
+
+          $wasStarted = $false
 
           try {
+
               $poolState = (Get-WebAppPoolState -Name $appPool).Value
 
               if ($poolState -eq "Started") {
+                  $wasStarted = $true
                   Stop-WebAppPool -Name $appPool
                   Start-Sleep -Seconds 3
               }
 
-              # Copy published files. Do not delete existing files.
-              robocopy "$env:PUBLISH_DIR" "$destination" /E /COPY:DAT /R:3 /W:5 /NFL /NDL /NP
+              # Copy published files without deleting existing files
+              robocopy "$env:PUBLISH_DIR" "$destination" `
+                  /E /COPY:DAT /R:3 /W:5 /NFL /NDL /NP
 
               $copyCode = $LASTEXITCODE
 
-              # Robocopy exit codes below 8 indicate success.
               if ($copyCode -ge 8) {
-                  throw "Robocopy failed with exit code $copyCode"
+                  throw "Robocopy failed. Exit code: $copyCode"
               }
 
-              Write-Host "Deployment files copied successfully."
+              Write-Host "Files copied successfully."
+
           }
           finally {
-              $poolState = (Get-WebAppPoolState -Name $appPool).Value
 
-              if ($poolState -ne "Started") {
+              if ($wasStarted) {
                   Start-WebAppPool -Name $appPool
+                  Write-Host "Application pool restarted: $appPool"
+              }
+              else {
+                  Write-Host "Application pool was originally stopped."
               }
 
-              Write-Host "IIS Application Pool started: $appPool"
           }
 
-          Write-Host "=================================="
-          Write-Host "DEPLOYMENT SUCCESSFUL"
-          Write-Host "=================================="
+          Write-Host "========== DEPLOYMENT SUCCESSFUL =========="
 
-      # -----------------------------------------
-      # 7. FINAL STATUS
-      # -----------------------------------------
+      # 7. FINAL SUMMARY
       - name: Pipeline Summary
         if: always()
         shell: powershell
@@ -287,14 +283,12 @@ jobs:
           SERVICE: ${{ inputs.service }}
           ACTION: ${{ inputs.action }}
           IIS_APPLICATION: ${{ inputs.iis_application }}
+          JOB_STATUS: ${{ job.status }}
         run: |
           Write-Host "=================================="
           Write-Host "EMS PIPELINE SUMMARY"
           Write-Host "Service: $env:SERVICE"
           Write-Host "Action: $env:ACTION"
-
-          if ($env:ACTION -eq "Build + Deploy to IIS") {
-              Write-Host "IIS Application: $env:IIS_APPLICATION"
-          }
-
+          Write-Host "IIS Application: $env:IIS_APPLICATION"
+          Write-Host "Job Status: $env:JOB_STATUS"
           Write-Host "=================================="
