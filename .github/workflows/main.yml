@@ -1,3 +1,4 @@
+
 name: Local Windows Runner CI Build
 
 on:
@@ -11,40 +12,154 @@ on:
         options:
           - 'src/EMS.EmployeeService'
           - 'src/EMS.SkillService'
-          - 'src/EMS.Gateway'
+          - 'src/EMS.APIGateway'
 
 jobs:
   build-selected-service:
-    # Seedha aapke DTCIPLJBR303 Windows runner par chalega
-    runs-on: [self-hosted, Windows, X64 ]
+
+    runs-on: [self-hosted, Windows, X64, DTCIPLJBR303]
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
 
-      - name: Build Selected Service on Local Runner
+      # ==========================================
+      # 1. CHECKOUT ONLY SELECTED SERVICE
+      # ==========================================
+
+      - name: Checkout Selected Service Only
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            ${{ inputs.service_folder }}
+          sparse-checkout-cone-mode: false
+
+      # ==========================================
+      # 2. VERIFY SELECTED SERVICE
+      # ==========================================
+
+      - name: Verify Selected Service
         shell: powershell
         run: |
-          $folder = "${{ github.event.inputs.service_folder }}"
-          Write-Host "Running on Machine: $env:COMPUTERNAME"
-          Write-Host "Selected Service: $folder"
-          Write-Host "Code Stored At: $env:GITHUB_WORKSPACE\$folder"
 
-          # Pehle API ya Gateway wala main .csproj dhoondhega
-          $csproj = Get-ChildItem -Path $folder -Filter "*.csproj" -Recurse | Where-Object { $_.Name -match "API|Gateway" } | Select-Object -First 1
+          $folder = "${{ inputs.service_folder }}"
+          $serviceName = Split-Path $folder -Leaf
 
-          # Agar API/Gateway naam se na mile toh pehla .csproj uthayega
-          if (-not $csproj) {
-            $csproj = Get-ChildItem -Path $folder -Filter "*.csproj" -Recurse | Select-Object -First 1
+          Write-Host "=================================="
+          Write-Host "Machine: $env:COMPUTERNAME"
+          Write-Host "Selected Service: $serviceName"
+          Write-Host "Service Path: $env:GITHUB_WORKSPACE\$folder"
+          Write-Host "=================================="
+
+          if (!(Test-Path $folder)) {
+              Write-Error "Selected service folder not found!"
+              exit 1
           }
 
-          if (-not $csproj) {
-            Write-Error "Koi .csproj file nahi mili: $folder"
-            exit 1
+          Write-Host "Selected Service Checkout Successful"
+
+          Write-Host "Available Checkout Folders:"
+          Get-ChildItem $env:GITHUB_WORKSPACE -Directory -Recurse |
+              Select-Object -ExpandProperty FullName
+
+      # ==========================================
+      # 3. FIND SELECTED SERVICE PROJECT
+      # ==========================================
+
+      - name: Find Selected Service Project
+        id: find-project
+        shell: powershell
+        run: |
+
+          $folder = "${{ inputs.service_folder }}"
+          $serviceName = Split-Path $folder -Leaf
+
+          $projects = @(
+              Get-ChildItem -Path $folder -Filter "*.csproj" -Recurse
+          )
+
+          if ($projects.Count -eq 0) {
+              Write-Error "No .csproj found in $folder"
+              exit 1
           }
 
-          Write-Host "Building Project: $($csproj.FullName)"
-          dotnet msbuild $csproj.FullName -t:Restore,Build -p:Configuration=Release
+          # First preference: Exact service project name
+          $csproj = $projects |
+              Where-Object { $_.BaseName -eq $serviceName } |
+              Select-Object -First 1
 
-          Write-Host "--- Generated Build Files (DLLs) ---"
-          Get-ChildItem -Path $folder -Filter "*.dll" -Recurse | Where-Object { $_.FullName -match "\\bin\\Release\\" } | Select-Object -ExpandProperty FullName
+          # Second preference: API or Gateway project
+          if (!$csproj) {
+              $csproj = $projects |
+                  Where-Object {
+                      $_.BaseName -match '\.(API|Gateway)$'
+                  } |
+                  Select-Object -First 1
+          }
+
+          # Third preference: Use project only if one exists
+          if (!$csproj -and $projects.Count -eq 1) {
+              $csproj = $projects[0]
+          }
+
+          if (!$csproj) {
+              Write-Host "Available projects:"
+              $projects | ForEach-Object {
+                  Write-Host $_.FullName
+              }
+
+              Write-Error "Unable to identify the main service project."
+              exit 1
+          }
+
+          Write-Host "Selected Project: $($csproj.FullName)"
+
+          "PROJECT_PATH=$($csproj.FullName)" |
+              Out-File -FilePath $env:GITHUB_ENV -Append
+
+      # ==========================================
+      # 4. BUILD ONLY SELECTED SERVICE
+      # ==========================================
+
+      - name: Build Selected Service
+        shell: powershell
+        run: |
+
+          Write-Host "=================================="
+          Write-Host "BUILD STARTED"
+          Write-Host "=================================="
+
+          Write-Host "Project: $env:PROJECT_PATH"
+
+          dotnet build "$env:PROJECT_PATH" `
+              --configuration Release `
+              --verbosity minimal
+
+          if ($LASTEXITCODE -ne 0) {
+              Write-Error "Build Failed!"
+              exit 1
+          }
+
+          Write-Host "=================================="
+          Write-Host "BUILD SUCCESSFUL"
+          Write-Host "=================================="
+
+      # ==========================================
+      # 5. SHOW GENERATED DLL FILES
+      # ==========================================
+
+      - name: Show Build Output
+        shell: powershell
+        run: |
+
+          $folder = "${{ inputs.service_folder }}"
+
+          Write-Host "Generated DLL Files:"
+
+          Get-ChildItem -Path $folder `
+              -Filter "*.dll" `
+              -Recurse |
+              Where-Object {
+                  $_.FullName -match '\\bin\\Release\\'
+              } |
+              ForEach-Object {
+                  Write-Host $_.FullName
+              }
