@@ -12,7 +12,6 @@ on:
         options:
           - 'src/EMS.EmployeeService'
           - 'src/EMS.SkillService'
-          - 'src/EMS.APIGateway'
 
 jobs:
   build-selected-service:
@@ -21,54 +20,52 @@ jobs:
 
     steps:
 
-      # ==========================================
-      # 1. CHECKOUT ONLY SELECTED SERVICE
-      # ==========================================
+      # 1. CHECKOUT ROOT SOLUTION + SELECTED SERVICE
 
-      - name: Checkout Selected Service
+      - name: Checkout Selected Service and Solution
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
           sparse-checkout: |
-            ${{ inputs.service_folder }}
-            src/Shared
-          sparse-checkout-cone-mode: true
+            /EMS.slnx
+            /src/EMS.EmployeeService/
+            /src/EMS.SkillService/
+          sparse-checkout-cone-mode: false
 
-      # ==========================================
       # 2. INSTALL .NET 10 SDK
-      # ==========================================
 
       - name: Setup .NET 10 SDK
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
 
-      # ==========================================
-      # 3. VERIFY SDK AND CHECKOUT
-      # ==========================================
+      # 3. VERIFY CHECKOUT
 
-      - name: Verify Environment
+      - name: Verify Checkout
         shell: powershell
         run: |
 
-          Write-Host "=================================="
+          $folder = "${{ inputs.service_folder }}"
+
           Write-Host "Machine: $env:COMPUTERNAME"
-          Write-Host "Selected Service: ${{ inputs.service_folder }}"
-          Write-Host "=================================="
+          Write-Host "Selected Service: $folder"
 
-          dotnet --info
-
-          Write-Host "Installed SDKs:"
-          dotnet --list-sdks
-
-          if (!(Test-Path "${{ inputs.service_folder }}")) {
-              Write-Error "Selected service folder not found!"
+          if (!(Test-Path "EMS.slnx")) {
+              Write-Error "Root EMS.slnx not found!"
               exit 1
           }
 
-      # ==========================================
-      # 4. FIND MAIN API PROJECT
-      # ==========================================
+          if (!(Test-Path $folder)) {
+              Write-Error "Selected service not found!"
+              exit 1
+          }
+
+          Write-Host "Root Solution Found: EMS.slnx"
+          Write-Host "Selected Service Found: $folder"
+
+          dotnet --list-sdks
+
+      # 4. FIND SELECTED API PROJECT
 
       - name: Find Selected Service Project
         shell: powershell
@@ -82,16 +79,23 @@ jobs:
           )
 
           if ($projects.Count -eq 0) {
-              Write-Error "No project file found!"
+              Write-Error "No csproj found!"
               exit 1
           }
 
-          # Prefer API or Gateway project
           $csproj = $projects |
               Where-Object {
-                  $_.BaseName -match '(?i)(API|Gateway)$'
+                  $_.BaseName -match '(?i)\.API$'
               } |
               Select-Object -First 1
+
+          if (!$csproj) {
+              $csproj = $projects |
+                  Where-Object {
+                      $_.BaseName -match '(?i)\.Gateway$'
+                  } |
+                  Select-Object -First 1
+          }
 
           if (!$csproj -and $projects.Count -eq 1) {
               $csproj = $projects[0]
@@ -103,27 +107,27 @@ jobs:
                   Write-Host $_.FullName
               }
 
-              Write-Error "Unable to identify main API project!"
+              Write-Error "Main API project not identified!"
               exit 1
           }
 
-          Write-Host "Selected Project: $($csproj.FullName)"
+          Write-Host "Selected Project:"
+          Write-Host $csproj.FullName
 
           "PROJECT_PATH=$($csproj.FullName)" |
               Out-File -FilePath $env:GITHUB_ENV -Append
 
-      # ==========================================
       # 5. BUILD ONLY SELECTED SERVICE
-      # ==========================================
 
-      - name: Build Selected Service
+      - name: Build Selected Microservice
         shell: powershell
         run: |
 
-          Write-Host "=================================="
+          Write-Host "================================"
           Write-Host "BUILD STARTED"
-          Write-Host "=================================="
+          Write-Host "================================"
 
+          Write-Host "Solution: EMS.slnx"
           Write-Host "Project: $env:PROJECT_PATH"
 
           dotnet build "$env:PROJECT_PATH" `
@@ -135,21 +139,15 @@ jobs:
               exit 1
           }
 
-          Write-Host "=================================="
           Write-Host "BUILD SUCCESSFUL"
-          Write-Host "=================================="
 
-      # ==========================================
-      # 6. SHOW GENERATED DLL
-      # ==========================================
+      # 6. SHOW RELEASE DLL
 
       - name: Show Build Output
         shell: powershell
         run: |
 
           $folder = "${{ inputs.service_folder }}"
-
-          Write-Host "Generated Release DLL Files:"
 
           Get-ChildItem -Path $folder `
               -Filter "*.dll" -Recurse |
@@ -159,3 +157,5 @@ jobs:
               ForEach-Object {
                   Write-Host $_.FullName
               }
+
+          Write-Host "Build Output Completed"
