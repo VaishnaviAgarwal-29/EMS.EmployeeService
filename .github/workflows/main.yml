@@ -17,7 +17,7 @@ on:
 jobs:
   build-selected-service:
 
-    runs-on: [self-hosted, Windows, X64, DTCIPLJBR303]
+    runs-on: [self-hosted, Windows, X64]
 
     steps:
 
