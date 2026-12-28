@@ -26,7 +26,7 @@ jobs:
           del /f /q * 2>nul
 
           echo Downloading repo archive from GitHub...
-          curl -L -H "Authorization: token ${{ secrets.GITHUB_TOKEN }}" https://github.com{{ github.repository }}/zipball/${{ github.ref_name }} -o repo.zip
+          curl -L -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" -H "User-Agent: GitHub-Actions" "https://github.com{{ github.repository }}/zipball/${{ github.ref_name }}" -o repo.zip
 
           echo Extracting using Windows tar...
           tar -xf repo.zip --strip-components=1
