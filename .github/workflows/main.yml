@@ -20,7 +20,7 @@ jobs:
 
     steps:
 
-      # 1. CHECKOUT ROOT SOLUTION + SELECTED SERVICE
+      # 1. CHECKOUT SOLUTION + SERVICES
 
       - name: Checkout Selected Service and Solution
         uses: actions/checkout@v4
@@ -32,14 +32,7 @@ jobs:
             /src/EMS.SkillService/
           sparse-checkout-cone-mode: false
 
-      # 2. INSTALL .NET 10 SDK
-
-      - name: Setup .NET 10 SDK
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '10.0.x'
-
-      # 3. VERIFY CHECKOUT
+      # 2. VERIFY CHECKOUT
 
       - name: Verify Checkout
         shell: powershell
@@ -47,8 +40,10 @@ jobs:
 
           $folder = "${{ inputs.service_folder }}"
 
+          Write-Host "=================================="
           Write-Host "Machine: $env:COMPUTERNAME"
           Write-Host "Selected Service: $folder"
+          Write-Host "=================================="
 
           if (!(Test-Path "EMS.slnx")) {
               Write-Error "Root EMS.slnx not found!"
@@ -60,12 +55,13 @@ jobs:
               exit 1
           }
 
-          Write-Host "Root Solution Found: EMS.slnx"
+          Write-Host "Solution Found: EMS.slnx"
           Write-Host "Selected Service Found: $folder"
 
+          Write-Host "Installed SDK:"
           dotnet --list-sdks
 
-      # 4. FIND SELECTED API PROJECT
+      # 3. FIND SELECTED API PROJECT
 
       - name: Find Selected Service Project
         shell: powershell
@@ -102,7 +98,7 @@ jobs:
           }
 
           if (!$csproj) {
-              Write-Host "Available projects:"
+              Write-Host "Available Projects:"
               $projects | ForEach-Object {
                   Write-Host $_.FullName
               }
@@ -117,15 +113,15 @@ jobs:
           "PROJECT_PATH=$($csproj.FullName)" |
               Out-File -FilePath $env:GITHUB_ENV -Append
 
-      # 5. BUILD ONLY SELECTED SERVICE
+      # 4. BUILD ONLY SELECTED SERVICE
 
       - name: Build Selected Microservice
         shell: powershell
         run: |
 
-          Write-Host "================================"
+          Write-Host "=================================="
           Write-Host "BUILD STARTED"
-          Write-Host "================================"
+          Write-Host "=================================="
 
           Write-Host "Solution: EMS.slnx"
           Write-Host "Project: $env:PROJECT_PATH"
@@ -139,15 +135,19 @@ jobs:
               exit 1
           }
 
+          Write-Host "=================================="
           Write-Host "BUILD SUCCESSFUL"
+          Write-Host "=================================="
 
-      # 6. SHOW RELEASE DLL
+      # 5. SHOW GENERATED DLL FILES
 
       - name: Show Build Output
         shell: powershell
         run: |
 
           $folder = "${{ inputs.service_folder }}"
+
+          Write-Host "Generated Release DLL Files:"
 
           Get-ChildItem -Path $folder `
               -Filter "*.dll" -Recurse |
