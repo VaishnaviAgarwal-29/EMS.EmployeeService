@@ -46,11 +46,28 @@ var app = builder.Build();
 app.UseExceptionHandler();
 
 // Enable Swagger in Development
-if (app.Environment.IsDevelopment())
+//if (app.Environment.IsDevelopment())
+//{
+//    app.UseSwagger();
+//    app.UseSwaggerUI();
+//}
+
+
+
+
+   // app.UseSwagger();
+    //app.UseSwaggerUI();
+
+
+
+
+
+app.UseSwagger();
+app.UseSwaggerUI(options =>
 {
-    app.UseSwagger();
-    app.UseSwaggerUI();
-}
+    options.SwaggerEndpoint("/swagger/v1/swagger.json", "EMS EmployeeService API v1");
+    options.RoutePrefix = string.Empty;
+});
 
 app.UseCors("LocalSwagger");
 
