@@ -10,4 +10,16 @@
     <ProjectReference Include="..\EMS.SkillService.Domain\EMS.SkillService.Domain.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Folder Include="EmployeeSkills\Commands\" />
+    <Folder Include="EmployeeSkills\DTOs\" />
+    <Folder Include="EmployeeSkills\Validators\" />
+    <Folder Include="EmployeeSkills\Queries\" />
+    <Folder Include="Common\" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="FluentValidation.DependencyInjectionExtensions" Version="12.2.0" />
+  </ItemGroup>
+
 </Project>
