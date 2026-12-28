@@ -20,19 +20,21 @@ jobs:
 
     steps:
 
-      # 1. CHECKOUT SOLUTION + SERVICES
+      # ==========================================
+      # 1. CHECKOUT ROOT SOLUTION + SELECTED SERVICE
+      # ==========================================
 
-      - name: Checkout Selected Service and Solution
+      - name: Checkout Selected Service Only
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
           sparse-checkout: |
-            /EMS.slnx
-            /src/EMS.EmployeeService/
-            /src/EMS.SkillService/
-          sparse-checkout-cone-mode: false
+            ${{ inputs.service_folder }}
+          sparse-checkout-cone-mode: true
 
-      # 2. VERIFY CHECKOUT
+      # ==========================================
+      # 2. VERIFY SOLUTION AND SELECTED SERVICE
+      # ==========================================
 
       - name: Verify Checkout
         shell: powershell
@@ -40,28 +42,38 @@ jobs:
 
           $folder = "${{ inputs.service_folder }}"
 
-          Write-Host "=================================="
-          Write-Host "Machine: $env:COMPUTERNAME"
-          Write-Host "Selected Service: $folder"
-          Write-Host "=================================="
+          Write-Host "======================================"
+          Write-Host "MACHINE: $env:COMPUTERNAME"
+          Write-Host "SELECTED SERVICE: $folder"
+          Write-Host "WORKSPACE: $env:GITHUB_WORKSPACE"
+          Write-Host "======================================"
 
-          if (!(Test-Path "EMS.slnx")) {
+          # Root solution verification
+          if (!(Test-Path "$env:GITHUB_WORKSPACE\EMS.slnx")) {
               Write-Error "Root EMS.slnx not found!"
               exit 1
           }
 
-          if (!(Test-Path $folder)) {
-              Write-Error "Selected service not found!"
+          # Selected service verification
+          if (!(Test-Path "$env:GITHUB_WORKSPACE\$folder")) {
+              Write-Error "Selected service folder not found!"
               exit 1
           }
 
-          Write-Host "Solution Found: EMS.slnx"
-          Write-Host "Selected Service Found: $folder"
+          Write-Host "Root Solution: EMS.slnx FOUND"
+          Write-Host "Selected Service: FOUND"
 
-          Write-Host "Installed SDK:"
+          Write-Host "Installed .NET SDK:"
           dotnet --list-sdks
 
+          if ($LASTEXITCODE -ne 0) {
+              Write-Error ".NET SDK verification failed!"
+              exit 1
+          }
+
+      # ==========================================
       # 3. FIND SELECTED API PROJECT
+      # ==========================================
 
       - name: Find Selected Service Project
         shell: powershell
@@ -69,22 +81,32 @@ jobs:
 
           $folder = "${{ inputs.service_folder }}"
 
+          Write-Host "Searching project in: $folder"
+
           $projects = @(
               Get-ChildItem -Path $folder `
                   -Filter "*.csproj" -Recurse
           )
 
           if ($projects.Count -eq 0) {
-              Write-Error "No csproj found!"
+              Write-Error "No .csproj file found!"
               exit 1
           }
 
+          Write-Host "Available Projects:"
+
+          $projects | ForEach-Object {
+              Write-Host $_.FullName
+          }
+
+          # Find API project
           $csproj = $projects |
               Where-Object {
                   $_.BaseName -match '(?i)\.API$'
               } |
               Select-Object -First 1
 
+          # Gateway fallback
           if (!$csproj) {
               $csproj = $projects |
                   Where-Object {
@@ -93,38 +115,38 @@ jobs:
                   Select-Object -First 1
           }
 
+          # Single project fallback
           if (!$csproj -and $projects.Count -eq 1) {
               $csproj = $projects[0]
           }
 
           if (!$csproj) {
-              Write-Host "Available Projects:"
-              $projects | ForEach-Object {
-                  Write-Host $_.FullName
-              }
-
               Write-Error "Main API project not identified!"
               exit 1
           }
 
-          Write-Host "Selected Project:"
+          Write-Host "======================================"
+          Write-Host "SELECTED PROJECT:"
           Write-Host $csproj.FullName
+          Write-Host "======================================"
 
           "PROJECT_PATH=$($csproj.FullName)" |
               Out-File -FilePath $env:GITHUB_ENV -Append
 
+      # ==========================================
       # 4. BUILD ONLY SELECTED SERVICE
+      # ==========================================
 
       - name: Build Selected Microservice
         shell: powershell
         run: |
 
-          Write-Host "=================================="
+          Write-Host "======================================"
           Write-Host "BUILD STARTED"
-          Write-Host "=================================="
+          Write-Host "======================================"
 
           Write-Host "Solution: EMS.slnx"
-          Write-Host "Project: $env:PROJECT_PATH"
+          Write-Host "Selected Project: $env:PROJECT_PATH"
 
           dotnet build "$env:PROJECT_PATH" `
               --configuration Release `
@@ -135,11 +157,13 @@ jobs:
               exit 1
           }
 
-          Write-Host "=================================="
+          Write-Host "======================================"
           Write-Host "BUILD SUCCESSFUL"
-          Write-Host "=================================="
+          Write-Host "======================================"
 
-      # 5. SHOW GENERATED DLL FILES
+      # ==========================================
+      # 5. SHOW GENERATED RELEASE DLL FILES
+      # ==========================================
 
       - name: Show Build Output
         shell: powershell
@@ -147,15 +171,25 @@ jobs:
 
           $folder = "${{ inputs.service_folder }}"
 
-          Write-Host "Generated Release DLL Files:"
+          Write-Host "======================================"
+          Write-Host "GENERATED RELEASE DLL FILES"
+          Write-Host "======================================"
 
-          Get-ChildItem -Path $folder `
-              -Filter "*.dll" -Recurse |
-              Where-Object {
-                  $_.FullName -match '\\bin\\Release\\'
-              } |
-              ForEach-Object {
+          $dllFiles = @(
+              Get-ChildItem -Path $folder `
+                  -Filter "*.dll" -Recurse |
+                  Where-Object {
+                      $_.FullName -match '\\bin\\Release\\'
+                  }
+          )
+
+          if ($dllFiles.Count -eq 0) {
+              Write-Host "No Release DLL files found."
+          }
+          else {
+              $dllFiles | ForEach-Object {
                   Write-Host $_.FullName
               }
+          }
 
-          Write-Host "Build Output Completed"
+          Write-Host "BUILD OUTPUT VERIFICATION COMPLETED"
