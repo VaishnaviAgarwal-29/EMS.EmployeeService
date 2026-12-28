@@ -17,7 +17,7 @@ on:
 jobs:
   build-selected-service:
 
-    runs-on: [self-hosted, Windows, X64]
+    runs-on: [self-hosted, Windows, X64, DTCIPLJBR303]
 
     steps:
 
@@ -25,77 +25,74 @@ jobs:
       # 1. CHECKOUT ONLY SELECTED SERVICE
       # ==========================================
 
-      - name: Checkout Selected Service Only
+      - name: Checkout Selected Service
         uses: actions/checkout@v4
         with:
+          fetch-depth: 1
           sparse-checkout: |
             ${{ inputs.service_folder }}
-          sparse-checkout-cone-mode: false
+            src/Shared
+          sparse-checkout-cone-mode: true
 
       # ==========================================
-      # 2. VERIFY SELECTED SERVICE
+      # 2. INSTALL .NET 10 SDK
       # ==========================================
 
-      - name: Verify Selected Service
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      # ==========================================
+      # 3. VERIFY SDK AND CHECKOUT
+      # ==========================================
+
+      - name: Verify Environment
         shell: powershell
         run: |
 
-          $folder = "${{ inputs.service_folder }}"
-          $serviceName = Split-Path $folder -Leaf
-
           Write-Host "=================================="
           Write-Host "Machine: $env:COMPUTERNAME"
-          Write-Host "Selected Service: $serviceName"
-          Write-Host "Service Path: $env:GITHUB_WORKSPACE\$folder"
+          Write-Host "Selected Service: ${{ inputs.service_folder }}"
           Write-Host "=================================="
 
-          if (!(Test-Path $folder)) {
+          dotnet --info
+
+          Write-Host "Installed SDKs:"
+          dotnet --list-sdks
+
+          if (!(Test-Path "${{ inputs.service_folder }}")) {
               Write-Error "Selected service folder not found!"
               exit 1
           }
 
-          Write-Host "Selected Service Checkout Successful"
-
-          Write-Host "Available Checkout Folders:"
-          Get-ChildItem $env:GITHUB_WORKSPACE -Directory -Recurse |
-              Select-Object -ExpandProperty FullName
-
       # ==========================================
-      # 3. FIND SELECTED SERVICE PROJECT
+      # 4. FIND MAIN API PROJECT
       # ==========================================
 
       - name: Find Selected Service Project
-        id: find-project
         shell: powershell
         run: |
 
           $folder = "${{ inputs.service_folder }}"
-          $serviceName = Split-Path $folder -Leaf
 
           $projects = @(
-              Get-ChildItem -Path $folder -Filter "*.csproj" -Recurse
+              Get-ChildItem -Path $folder `
+                  -Filter "*.csproj" -Recurse
           )
 
           if ($projects.Count -eq 0) {
-              Write-Error "No .csproj found in $folder"
+              Write-Error "No project file found!"
               exit 1
           }
 
-          # First preference: Exact service project name
+          # Prefer API or Gateway project
           $csproj = $projects |
-              Where-Object { $_.BaseName -eq $serviceName } |
+              Where-Object {
+                  $_.BaseName -match '(?i)(API|Gateway)$'
+              } |
               Select-Object -First 1
 
-          # Second preference: API or Gateway project
-          if (!$csproj) {
-              $csproj = $projects |
-                  Where-Object {
-                      $_.BaseName -match '\.(API|Gateway)$'
-                  } |
-                  Select-Object -First 1
-          }
-
-          # Third preference: Use project only if one exists
           if (!$csproj -and $projects.Count -eq 1) {
               $csproj = $projects[0]
           }
@@ -106,7 +103,7 @@ jobs:
                   Write-Host $_.FullName
               }
 
-              Write-Error "Unable to identify the main service project."
+              Write-Error "Unable to identify main API project!"
               exit 1
           }
 
@@ -116,7 +113,7 @@ jobs:
               Out-File -FilePath $env:GITHUB_ENV -Append
 
       # ==========================================
-      # 4. BUILD ONLY SELECTED SERVICE
+      # 5. BUILD ONLY SELECTED SERVICE
       # ==========================================
 
       - name: Build Selected Service
@@ -134,7 +131,7 @@ jobs:
               --verbosity minimal
 
           if ($LASTEXITCODE -ne 0) {
-              Write-Error "Build Failed!"
+              Write-Error "BUILD FAILED!"
               exit 1
           }
 
@@ -143,7 +140,7 @@ jobs:
           Write-Host "=================================="
 
       # ==========================================
-      # 5. SHOW GENERATED DLL FILES
+      # 6. SHOW GENERATED DLL
       # ==========================================
 
       - name: Show Build Output
@@ -152,11 +149,10 @@ jobs:
 
           $folder = "${{ inputs.service_folder }}"
 
-          Write-Host "Generated DLL Files:"
+          Write-Host "Generated Release DLL Files:"
 
           Get-ChildItem -Path $folder `
-              -Filter "*.dll" `
-              -Recurse |
+              -Filter "*.dll" -Recurse |
               Where-Object {
                   $_.FullName -match '\\bin\\Release\\'
               } |
