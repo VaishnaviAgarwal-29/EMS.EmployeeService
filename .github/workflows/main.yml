@@ -18,27 +18,15 @@ jobs:
     runs-on: [self-hosted, Windows, X64]
 
     steps:
-      - name: Clean & Download Repository via CMD
-        shell: cmd
-        run: |
-          echo Cleaning old workspace...
-          for /d %%D in (*) do rd /s /q "%%D"
-          del /f /q * 2>nul
+      - name: Checkout Code
+        uses: actions/checkout@v4
 
-          echo Downloading repo archive from GitHub...
-          curl -L -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" -H "User-Agent: GitHub-Actions" "https://github.com{{ github.repository }}/zipball/${{ github.ref_name }}" -o repo.zip
-
-          echo Extracting using Windows tar...
-          tar -xf repo.zip --strip-components=1
-          del repo.zip
-          dir
-
-      - name: Find .csproj & Build Selected Service via CMD
+      - name: Build Selected Project via MSBuild (CMD)
         shell: cmd
         run: |
           set "TARGET_DIR=${{ github.event.inputs.service_folder }}"
           set "TARGET_DIR=%TARGET_DIR:/=\%"
-          echo Selected Folder: %TARGET_DIR%
+          echo Selected Microservice Folder: %TARGET_DIR%
 
           set "CSPROJ="
           for /r "%TARGET_DIR%" %%F in (*API*.csproj *Gateway*.csproj) do (
@@ -59,5 +47,5 @@ jobs:
           echo Building Project: %CSPROJ%
           dotnet msbuild "%CSPROJ%" -t:Restore,Build -p:Configuration=Release
 
-          echo --- Generated DLLs ---
+          echo --- Generated Build DLLs ---
           dir /s /b "%TARGET_DIR%\*.dll" | findstr "\\bin\\Release\\"
