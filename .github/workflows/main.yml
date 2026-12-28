@@ -15,41 +15,36 @@ on:
 
 jobs:
   build-selected-service:
-    runs-on: [self-hosted, Windows, X64]
+    # Seedha aapke DTCIPLJBR303 Windows runner par chalega
+    runs-on: [self-hosted, Windows, X64 ]
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Build Selected Service on Local Runner
-        shell: cmd
+        shell: powershell
         run: |
-          set "FOLDER=${{ github.event.inputs.service_folder }}"
-          echo Running on Machine: %COMPUTERNAME%
-          echo Selected Service: %FOLDER%
-          echo Code Stored At: %GITHUB_WORKSPACE%\%FOLDER%
+          $folder = "${{ github.event.inputs.service_folder }}"
+          Write-Host "Running on Machine: $env:COMPUTERNAME"
+          Write-Host "Selected Service: $folder"
+          Write-Host "Code Stored At: $env:GITHUB_WORKSPACE\$folder"
 
-          set "CSPROJ="
-          for /f "delims=" %%F in ('dir /s /b "%FOLDER%\*.csproj" 2^>nul ^| findstr /i "API Gateway"') do (
-            if not defined CSPROJ set "CSPROJ=%%F"
-          )
+          # Pehle API ya Gateway wala main .csproj dhoondhega
+          $csproj = Get-ChildItem -Path $folder -Filter "*.csproj" -Recurse | Where-Object { $_.Name -match "API|Gateway" } | Select-Object -First 1
 
-          if not defined CSPROJ (
-            for /f "delims=" %%F in ('dir /s /b "%FOLDER%\*.csproj" 2^>nul') do (
-              if not defined CSPROJ set "CSPROJ=%%F"
-            )
-          )
+          # Agar API/Gateway naam se na mile toh pehla .csproj uthayega
+          if (-not $csproj) {
+            $csproj = Get-ChildItem -Path $folder -Filter "*.csproj" -Recurse | Select-Object -First 1
+          }
 
-          if not defined CSPROJ (
-            echo Koi .csproj file nahi mili: %FOLDER% 1>&2
-            exit /b 1
-          )
+          if (-not $csproj) {
+            Write-Error "Koi .csproj file nahi mili: $folder"
+            exit 1
+          }
 
-          echo Building Project: %CSPROJ%
-          dotnet msbuild "%CSPROJ%" -t:Restore,Build -p:Configuration=Release
-          if errorlevel 1 exit /b %errorlevel%
+          Write-Host "Building Project: $($csproj.FullName)"
+          dotnet msbuild $csproj.FullName -t:Restore,Build -p:Configuration=Release
 
-          echo --- Generated Build Files (DLLs) ---
-          for /f "delims=" %%D in ('dir /s /b "%FOLDER%\*.dll" 2^>nul ^| findstr /i "\\bin\\Release\\"') do (
-            echo %%D
-          )
+          Write-Host "--- Generated Build Files (DLLs) ---"
+          Get-ChildItem -Path $folder -Filter "*.dll" -Recurse | Where-Object { $_.FullName -match "\\bin\\Release\\" } | Select-Object -ExpandProperty FullName
