@@ -1,33 +1,40 @@
-name: CI Build Only
+name: Select Microservice CI Build
 
 on:
   workflow_dispatch:
     inputs:
-      project_path:
-        description: 'Select Project (.csproj) to Build'
+      service_folder:
+        description: 'Select Microservice to Build'
         required: true
         type: choice
-        default: 'src/EMS.EmployeeService/EMS.EmployeeService.csproj'
+        default: 'src/EMS.EmployeeService'
         options:
-          - 'src/EMS.EmployeeService/EMS.EmployeeService.csproj'
-          - 'src/EMS.SkillService/EMS.SkillService.csproj'
-          # Future mein aur projects add karein toh neeche likh dein:
-          # - 'src/SecondApp/SecondApp.csproj'
+          - 'src/EMS.EmployeeService'
+          - 'src/EMS.SkillService'
+          - 'src/EMS.Gateway'
+          # Future mein koi aur service add karein toh neeche folder path likh dein:
+          # - 'src/EMS.NewService'
 
 jobs:
-  ci:
+  build-selected-service:
     runs-on: ubuntu-latest
+
     steps:
-      - name: Checkout code
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup .NET 8
+      - name: Setup .NET SDK
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '8.0.x'
+          dotnet-version: '9.0.x'
 
-      - name: Restore dependencies
-        run: dotnet restore "${{ github.event.inputs.project_path }}"
+      - name: Find .csproj & Build Selected Service via MSBuild
+        run: |
+          CSPROJ=$(find "${{ github.event.inputs.service_folder }}" -name "*.csproj" | head -n 1)
+          if [ -z "$CSPROJ" ]; then
+            echo "Error: Koi .csproj file nahi mili is folder mein: ${{ github.event.inputs.service_folder }}"
+            exit 1
+          fi
+          echo "Found Project: $CSPROJ"
+          dotnet msbuild "$CSPROJ" -t:Restore,Build -p:Configuration=Release
 
-      - name: Build
-        run: dotnet build "${{ github.event.inputs.project_path }}" -c Release --no-restore
