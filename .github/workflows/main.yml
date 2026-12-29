@@ -102,14 +102,22 @@ jobs:
       - name: Verify .NET SDK
         shell: powershell
         run: |
+          $ErrorActionPreference = "Stop"
+
           dotnet --list-sdks
           dotnet --version
 
           $sdk = dotnet --version
 
+          if ($LASTEXITCODE -ne 0) {
+              throw "Unable to detect .NET SDK."
+          }
+
           if ($sdk -notmatch "^10\.") {
               throw ".NET 10 SDK is required. Active SDK: $sdk"
           }
+
+          Write-Host ".NET SDK verification successful."
 
       # 4. BUILD
       - name: Build Selected Service
@@ -124,8 +132,10 @@ jobs:
             --verbosity minimal
 
           if ($LASTEXITCODE -ne 0) {
-              throw "Build failed."
+              throw "Build failed. Exit code: $LASTEXITCODE"
           }
+
+          $global:LASTEXITCODE = 0
 
           Write-Host "BUILD SUCCESSFUL"
 
@@ -145,14 +155,18 @@ jobs:
           New-Item -ItemType Directory -Path $publishDir -Force |
               Out-Null
 
+          Write-Host "========== PUBLISH STARTED =========="
+
           dotnet publish "$env:PROJECT_PATH" `
             --configuration Release `
             --no-build `
             --output $publishDir
 
           if ($LASTEXITCODE -ne 0) {
-              throw "Publish failed."
+              throw "Publish failed. Exit code: $LASTEXITCODE"
           }
+
+          $global:LASTEXITCODE = 0
 
           "PUBLISH_DIR=$publishDir" |
               Out-File $env:GITHUB_ENV -Append
@@ -172,6 +186,7 @@ jobs:
           $ErrorActionPreference = "Stop"
 
           # Validate service and IIS application mapping
+
           if (
               $env:SERVICE -eq "EMS.EmployeeService" -and
               $env:IIS_APPLICATION -ne "EMSPUBLISHEmployeeService"
@@ -187,10 +202,11 @@ jobs:
           }
 
           if ($env:SERVICE -eq "EMS.APIGateway") {
-              throw "API Gateway IIS mapping is not configured."
+              throw "API Gateway IIS mapping is not configured. Use Build Only."
           }
 
-          # Select IIS destination and pool
+          # Select IIS destination and application pool
+
           switch ($env:IIS_APPLICATION) {
 
               "EMSPUBLISHEmployeeService" {
@@ -208,6 +224,8 @@ jobs:
               }
           }
 
+          # Validate directories
+
           if ([string]::IsNullOrWhiteSpace($destination)) {
               throw "IIS physical path is empty."
           }
@@ -224,6 +242,7 @@ jobs:
           whoami
 
           # Load IIS module
+
           Import-Module WebAdministration -ErrorAction Stop
 
           if (!(Test-Path "IIS:\AppPools\$appPool")) {
@@ -240,40 +259,68 @@ jobs:
 
           try {
 
+              # Check current pool status
+
               $poolState = (Get-WebAppPoolState -Name $appPool).Value
 
               if ($poolState -eq "Started") {
                   $wasStarted = $true
+
                   Stop-WebAppPool -Name $appPool
+
                   Start-Sleep -Seconds 3
               }
 
-              # Copy published files without deleting existing files
+              # Copy published files
+
+              Write-Host "========== ROBOCOPY STARTED =========="
+
               robocopy "$env:PUBLISH_DIR" "$destination" `
                   /E /COPY:DAT /R:3 /W:5 /NFL /NDL /NP
 
               $copyCode = $LASTEXITCODE
 
+              Write-Host "Robocopy Exit Code: $copyCode"
+
+              # Robocopy codes 0-7 are successful/non-fatal.
+              # Codes 8 and above indicate copy failures.
+
               if ($copyCode -ge 8) {
                   throw "Robocopy failed. Exit code: $copyCode"
               }
+
+              # CRITICAL FIX:
+              # Reset successful Robocopy exit code for GitHub Actions.
+
+              $global:LASTEXITCODE = 0
 
               Write-Host "Files copied successfully."
 
           }
           finally {
 
+              # Restore original application pool state
+
               if ($wasStarted) {
+
                   Start-WebAppPool -Name $appPool
+
                   Write-Host "Application pool restarted: $appPool"
+
               }
               else {
+
                   Write-Host "Application pool was originally stopped."
+
               }
 
           }
 
           Write-Host "========== DEPLOYMENT SUCCESSFUL =========="
+
+          # Final exit-code reset
+
+          $global:LASTEXITCODE = 0
 
       # 7. FINAL SUMMARY
       - name: Pipeline Summary
@@ -287,8 +334,11 @@ jobs:
         run: |
           Write-Host "=================================="
           Write-Host "EMS PIPELINE SUMMARY"
+          Write-Host "=================================="
           Write-Host "Service: $env:SERVICE"
           Write-Host "Action: $env:ACTION"
           Write-Host "IIS Application: $env:IIS_APPLICATION"
           Write-Host "Job Status: $env:JOB_STATUS"
           Write-Host "=================================="
+
+          $global:LASTEXITCODE = 0
