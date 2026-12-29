@@ -33,13 +33,21 @@ on:
 permissions:
   contents: read
 
+# Prevent simultaneous deployments
+concurrency:
+  group: ems-iis-deployment
+  cancel-in-progress: false
+
 jobs:
   build-selected-service:
     runs-on: [self-hosted, Windows]
 
     steps:
 
+      # --------------------------------------------------
       # 1. CHECKOUT
+      # --------------------------------------------------
+
       - name: Checkout Selected Service
         uses: actions/checkout@v4
         with:
@@ -48,7 +56,10 @@ jobs:
             /src/${{ inputs.service }}/
           sparse-checkout-cone-mode: false
 
+      # --------------------------------------------------
       # 2. DETECT PROJECT
+      # --------------------------------------------------
+
       - name: Detect Selected Project
         shell: powershell
         env:
@@ -96,16 +107,18 @@ jobs:
           Write-Host "Selected Project: $($project.FullName)"
 
           "PROJECT_PATH=$($project.FullName)" |
-              Out-File $env:GITHUB_ENV -Append
+              Out-File $env:GITHUB_ENV -Append -Encoding utf8
 
-      # 3. VERIFY SDK
+      # --------------------------------------------------
+      # 3. VERIFY DOTNET SDK
+      # --------------------------------------------------
+
       - name: Verify .NET SDK
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
 
           dotnet --list-sdks
-          dotnet --version
 
           $sdk = dotnet --version
 
@@ -113,13 +126,20 @@ jobs:
               throw "Unable to detect .NET SDK."
           }
 
+          Write-Host "Active SDK: $sdk"
+
           if ($sdk -notmatch "^10\.") {
               throw ".NET 10 SDK is required. Active SDK: $sdk"
           }
 
+          $global:LASTEXITCODE = 0
+
           Write-Host ".NET SDK verification successful."
 
+      # --------------------------------------------------
       # 4. BUILD
+      # --------------------------------------------------
+
       - name: Build Selected Service
         shell: powershell
         run: |
@@ -128,18 +148,23 @@ jobs:
           Write-Host "========== BUILD STARTED =========="
 
           dotnet build "$env:PROJECT_PATH" `
-            --configuration Release `
-            --verbosity minimal
+              --configuration Release `
+              --verbosity minimal
 
-          if ($LASTEXITCODE -ne 0) {
-              throw "Build failed. Exit code: $LASTEXITCODE"
+          $buildCode = $LASTEXITCODE
+
+          if ($buildCode -ne 0) {
+              throw "Build failed. Exit code: $buildCode"
           }
 
           $global:LASTEXITCODE = 0
 
-          Write-Host "BUILD SUCCESSFUL"
+          Write-Host "========== BUILD SUCCESSFUL =========="
 
+      # --------------------------------------------------
       # 5. PUBLISH
+      # --------------------------------------------------
+
       - name: Publish Selected Service
         if: ${{ inputs.action == 'Build + Deploy to IIS' }}
         shell: powershell
@@ -158,22 +183,27 @@ jobs:
           Write-Host "========== PUBLISH STARTED =========="
 
           dotnet publish "$env:PROJECT_PATH" `
-            --configuration Release `
-            --no-build `
-            --output $publishDir
+              --configuration Release `
+              --no-build `
+              --output $publishDir
 
-          if ($LASTEXITCODE -ne 0) {
-              throw "Publish failed. Exit code: $LASTEXITCODE"
+          $publishCode = $LASTEXITCODE
+
+          if ($publishCode -ne 0) {
+              throw "Publish failed. Exit code: $publishCode"
           }
 
           $global:LASTEXITCODE = 0
 
           "PUBLISH_DIR=$publishDir" |
-              Out-File $env:GITHUB_ENV -Append
+              Out-File $env:GITHUB_ENV -Append -Encoding utf8
 
           Write-Host "PUBLISH SUCCESSFUL: $publishDir"
 
+      # --------------------------------------------------
       # 6. IIS DEPLOYMENT
+      # --------------------------------------------------
+
       - name: Deploy to IIS
         if: ${{ inputs.action == 'Build + Deploy to IIS' }}
         shell: powershell
@@ -182,10 +212,11 @@ jobs:
           IIS_APPLICATION: ${{ inputs.iis_application }}
           IIS_EMPLOYEE_PATH: ${{ vars.IIS_EMPLOYEE_PATH }}
           IIS_SKILL_PATH: ${{ vars.IIS_SKILL_PATH }}
+
         run: |
           $ErrorActionPreference = "Stop"
 
-          # Validate service and IIS application mapping
+          # Validate service mapping
 
           if (
               $env:SERVICE -eq "EMS.EmployeeService" -and
@@ -202,10 +233,10 @@ jobs:
           }
 
           if ($env:SERVICE -eq "EMS.APIGateway") {
-              throw "API Gateway IIS mapping is not configured. Use Build Only."
+              throw "API Gateway IIS mapping is not configured."
           }
 
-          # Select IIS destination and application pool
+          # Select IIS destination and App Pool
 
           switch ($env:IIS_APPLICATION) {
 
@@ -224,18 +255,18 @@ jobs:
               }
           }
 
-          # Validate directories
+          # Validate paths
 
           if ([string]::IsNullOrWhiteSpace($destination)) {
-              throw "IIS physical path is empty."
+              throw "IIS destination path is empty."
           }
 
           if (!(Test-Path $destination -PathType Container)) {
-              throw "IIS destination folder does not exist: $destination"
+              throw "IIS destination folder not found: $destination"
           }
 
           if (!(Test-Path $env:PUBLISH_DIR -PathType Container)) {
-              throw "Publish directory does not exist."
+              throw "Publish directory not found: $env:PUBLISH_DIR"
           }
 
           Write-Host "Running as:"
@@ -246,83 +277,186 @@ jobs:
           Import-Module WebAdministration -ErrorAction Stop
 
           if (!(Test-Path "IIS:\AppPools\$appPool")) {
-              throw "IIS application pool not found: $appPool"
+              throw "IIS App Pool not found: $appPool"
           }
 
-          Write-Host "========== IIS DEPLOYMENT =========="
+          Write-Host "========================================"
+          Write-Host "IIS DEPLOYMENT STARTED"
           Write-Host "Service: $env:SERVICE"
           Write-Host "Application: $env:IIS_APPLICATION"
-          Write-Host "Pool: $appPool"
+          Write-Host "App Pool: $appPool"
           Write-Host "Destination: $destination"
+          Write-Host "========================================"
 
           $wasStarted = $false
+          $offlineFile = Join-Path $destination "app_offline.htm"
+          $deploymentError = $null
 
           try {
 
-              # Check current pool status
+              # Check original App Pool state
 
               $poolState = (Get-WebAppPoolState -Name $appPool).Value
 
               if ($poolState -eq "Started") {
                   $wasStarted = $true
+              }
+              elseif ($poolState -ne "Stopped") {
+                  throw "Unexpected App Pool state: $poolState"
+              }
+
+              # Create offline marker
+
+              Write-Host "Creating app_offline.htm..."
+
+              Set-Content -Path $offlineFile `
+                  -Value "Application temporarily offline for deployment." `
+                  -Encoding UTF8
+
+              # Give ASP.NET Core time to shut down
+
+              Start-Sleep -Seconds 5
+
+              # Stop App Pool
+
+              if ($wasStarted) {
+
+                  Write-Host "Stopping App Pool: $appPool"
 
                   Stop-WebAppPool -Name $appPool
 
-                  Start-Sleep -Seconds 3
+                  $timeout = 90
+                  $elapsed = 0
+
+                  do {
+                      Start-Sleep -Seconds 2
+                      $elapsed += 2
+
+                      $poolState = (Get-WebAppPoolState -Name $appPool).Value
+
+                      Write-Host "App Pool State: $poolState"
+
+                  } while ($poolState -ne "Stopped" -and $elapsed -lt $timeout)
+
+                  if ($poolState -ne "Stopped") {
+                      throw "App Pool failed to stop within $timeout seconds."
+                  }
+
+                  Write-Host "App Pool completely stopped."
               }
+
+              # Wait for DLL file handles to release
+
+              Start-Sleep -Seconds 5
 
               # Copy published files
 
               Write-Host "========== ROBOCOPY STARTED =========="
 
               robocopy "$env:PUBLISH_DIR" "$destination" `
-                  /E /COPY:DAT /R:3 /W:5 /NFL /NDL /NP
+                  /E /COPY:DAT /R:5 /W:3 /NFL /NDL /NP
 
               $copyCode = $LASTEXITCODE
 
               Write-Host "Robocopy Exit Code: $copyCode"
 
-              # Robocopy codes 0-7 are successful/non-fatal.
-              # Codes 8 and above indicate copy failures.
-
               if ($copyCode -ge 8) {
                   throw "Robocopy failed. Exit code: $copyCode"
               }
 
-              # CRITICAL FIX:
-              # Reset successful Robocopy exit code for GitHub Actions.
+              # Reset successful Robocopy exit code
 
               $global:LASTEXITCODE = 0
 
               Write-Host "Files copied successfully."
 
           }
+          catch {
+
+              $deploymentError = $_
+
+              Write-Host "DEPLOYMENT ERROR: $deploymentError"
+
+          }
           finally {
 
-              # Restore original application pool state
+              # Remove offline marker
+
+              if (Test-Path $offlineFile) {
+
+                  Remove-Item $offlineFile -Force
+
+                  Write-Host "app_offline.htm removed."
+
+              }
+
+              # Restore original App Pool state
 
               if ($wasStarted) {
 
-                  Start-WebAppPool -Name $appPool
+                  Write-Host "Starting App Pool: $appPool"
 
-                  Write-Host "Application pool restarted: $appPool"
+                  try {
+
+                      $poolState = (Get-WebAppPoolState -Name $appPool).Value
+
+                      if ($poolState -ne "Started") {
+                          Start-WebAppPool -Name $appPool
+                      }
+
+                      $timeout = 90
+                      $elapsed = 0
+
+                      do {
+                          Start-Sleep -Seconds 2
+                          $elapsed += 2
+
+                          $poolState = (Get-WebAppPoolState -Name $appPool).Value
+
+                      } while ($poolState -ne "Started" -and $elapsed -lt $timeout)
+
+                      if ($poolState -ne "Started") {
+                          throw "App Pool failed to start."
+                      }
+
+                      Write-Host "App Pool successfully restarted."
+
+                  }
+                  catch {
+
+                      if (!$deploymentError) {
+                          $deploymentError = $_
+                      }
+
+                      Write-Host "APP POOL RESTART ERROR: $_"
+
+                  }
 
               }
               else {
 
-                  Write-Host "Application pool was originally stopped."
+                  Write-Host "App Pool was originally stopped. Keeping it stopped."
 
               }
 
           }
 
-          Write-Host "========== DEPLOYMENT SUCCESSFUL =========="
+          # Fail deployment if any operation failed
 
-          # Final exit-code reset
+          if ($deploymentError) {
+              throw $deploymentError
+          }
+
+          Write-Host "========================================"
+          Write-Host "IIS DEPLOYMENT SUCCESSFUL"
+          Write-Host "========================================"
 
           $global:LASTEXITCODE = 0
 
+      # --------------------------------------------------
       # 7. FINAL SUMMARY
+      # --------------------------------------------------
+
       - name: Pipeline Summary
         if: always()
         shell: powershell
@@ -332,13 +466,15 @@ jobs:
           IIS_APPLICATION: ${{ inputs.iis_application }}
           JOB_STATUS: ${{ job.status }}
         run: |
-          Write-Host "=================================="
+          Write-Host "======================================"
           Write-Host "EMS PIPELINE SUMMARY"
-          Write-Host "=================================="
+          Write-Host "======================================"
+
           Write-Host "Service: $env:SERVICE"
           Write-Host "Action: $env:ACTION"
           Write-Host "IIS Application: $env:IIS_APPLICATION"
           Write-Host "Job Status: $env:JOB_STATUS"
-          Write-Host "=================================="
+
+          Write-Host "======================================"
 
           $global:LASTEXITCODE = 0
