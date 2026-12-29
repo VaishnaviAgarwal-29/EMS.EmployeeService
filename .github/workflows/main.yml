@@ -11,7 +11,7 @@ on:
         options:
           - EMS.EmployeeService
           - EMS.SkillService
-          - EMS.APIGateway
+          - EMS.ApiGateway
 
       action:
         description: Select Action
@@ -29,11 +29,11 @@ on:
         options:
           - EMSPUBLISHEmployeeService
           - EMSPublishSkillService
+          - gatewayservice
 
 permissions:
   contents: read
 
-# Prevent simultaneous deployments
 concurrency:
   group: ems-iis-deployment
   cancel-in-progress: false
@@ -44,9 +44,7 @@ jobs:
 
     steps:
 
-      # --------------------------------------------------
       # 1. CHECKOUT
-      # --------------------------------------------------
 
       - name: Checkout Selected Service
         uses: actions/checkout@v4
@@ -56,9 +54,7 @@ jobs:
             /src/${{ inputs.service }}/
           sparse-checkout-cone-mode: false
 
-      # --------------------------------------------------
       # 2. DETECT PROJECT
-      # --------------------------------------------------
 
       - name: Detect Selected Project
         shell: powershell
@@ -80,14 +76,8 @@ jobs:
           }
 
           $project = $projects |
-              Where-Object { $_.Name -eq "$($env:SERVICE).API.csproj" } |
+              Where-Object { $_.Name -eq "$($env:SERVICE).csproj" } |
               Select-Object -First 1
-
-          if (!$project) {
-              $project = $projects |
-                  Where-Object { $_.Name -eq "$($env:SERVICE).csproj" } |
-                  Select-Object -First 1
-          }
 
           if (!$project) {
               $project = $projects |
@@ -109,9 +99,7 @@ jobs:
           "PROJECT_PATH=$($project.FullName)" |
               Out-File $env:GITHUB_ENV -Append -Encoding utf8
 
-      # --------------------------------------------------
-      # 3. VERIFY DOTNET SDK
-      # --------------------------------------------------
+      # 3. VERIFY .NET SDK
 
       - name: Verify .NET SDK
         shell: powershell
@@ -132,13 +120,9 @@ jobs:
               throw ".NET 10 SDK is required. Active SDK: $sdk"
           }
 
-          $global:LASTEXITCODE = 0
-
           Write-Host ".NET SDK verification successful."
 
-      # --------------------------------------------------
       # 4. BUILD
-      # --------------------------------------------------
 
       - name: Build Selected Service
         shell: powershell
@@ -157,13 +141,9 @@ jobs:
               throw "Build failed. Exit code: $buildCode"
           }
 
-          $global:LASTEXITCODE = 0
-
           Write-Host "========== BUILD SUCCESSFUL =========="
 
-      # --------------------------------------------------
       # 5. PUBLISH
-      # --------------------------------------------------
 
       - name: Publish Selected Service
         if: ${{ inputs.action == 'Build + Deploy to IIS' }}
@@ -193,16 +173,12 @@ jobs:
               throw "Publish failed. Exit code: $publishCode"
           }
 
-          $global:LASTEXITCODE = 0
-
           "PUBLISH_DIR=$publishDir" |
               Out-File $env:GITHUB_ENV -Append -Encoding utf8
 
           Write-Host "PUBLISH SUCCESSFUL: $publishDir"
 
-      # --------------------------------------------------
-      # 6. IIS DEPLOYMENT
-      # --------------------------------------------------
+      # 6. DEPLOY TO IIS
 
       - name: Deploy to IIS
         if: ${{ inputs.action == 'Build + Deploy to IIS' }}
@@ -210,52 +186,54 @@ jobs:
         env:
           SERVICE: ${{ inputs.service }}
           IIS_APPLICATION: ${{ inputs.iis_application }}
+
           IIS_EMPLOYEE_PATH: ${{ vars.IIS_EMPLOYEE_PATH }}
           IIS_SKILL_PATH: ${{ vars.IIS_SKILL_PATH }}
+          IIS_GATEWAY_PATH: ${{ vars.IIS_GATEWAY_PATH }}
 
         run: |
           $ErrorActionPreference = "Stop"
 
-          # Validate service mapping
+          # SERVICE AND IIS MAPPING
 
-          if (
-              $env:SERVICE -eq "EMS.EmployeeService" -and
-              $env:IIS_APPLICATION -ne "EMSPUBLISHEmployeeService"
-          ) {
-              throw "EmployeeService must deploy to EMSPUBLISHEmployeeService."
-          }
+          switch ($env:SERVICE) {
 
-          if (
-              $env:SERVICE -eq "EMS.SkillService" -and
-              $env:IIS_APPLICATION -ne "EMSPublishSkillService"
-          ) {
-              throw "SkillService must deploy to EMSPublishSkillService."
-          }
+              "EMS.EmployeeService" {
 
-          if ($env:SERVICE -eq "EMS.APIGateway") {
-              throw "API Gateway IIS mapping is not configured."
-          }
+                  if ($env:IIS_APPLICATION -ne "EMSPUBLISHEmployeeService") {
+                      throw "EmployeeService must deploy to EMSPUBLISHEmployeeService."
+                  }
 
-          # Select IIS destination and App Pool
-
-          switch ($env:IIS_APPLICATION) {
-
-              "EMSPUBLISHEmployeeService" {
                   $destination = $env:IIS_EMPLOYEE_PATH
                   $appPool = "EMSEmployeeServicePool"
               }
 
-              "EMSPublishSkillService" {
+              "EMS.SkillService" {
+
+                  if ($env:IIS_APPLICATION -ne "EMSPublishSkillService") {
+                      throw "SkillService must deploy to EMSPublishSkillService."
+                  }
+
                   $destination = $env:IIS_SKILL_PATH
                   $appPool = "EMSSkillServicePool"
               }
 
+              "EMS.ApiGateway" {
+
+                  if ($env:IIS_APPLICATION -ne "gatewayservice") {
+                      throw "API Gateway must deploy to gatewayservice."
+                  }
+
+                  $destination = $env:IIS_GATEWAY_PATH
+                  $appPool = "EMSGatewayPool"
+              }
+
               default {
-                  throw "Invalid IIS application selected."
+                  throw "Invalid service selected: $env:SERVICE"
               }
           }
 
-          # Validate paths
+          # VALIDATE PATHS
 
           if ([string]::IsNullOrWhiteSpace($destination)) {
               throw "IIS destination path is empty."
@@ -272,7 +250,7 @@ jobs:
           Write-Host "Running as:"
           whoami
 
-          # Load IIS module
+          # LOAD IIS MODULE
 
           Import-Module WebAdministration -ErrorAction Stop
 
@@ -283,7 +261,7 @@ jobs:
           Write-Host "========================================"
           Write-Host "IIS DEPLOYMENT STARTED"
           Write-Host "Service: $env:SERVICE"
-          Write-Host "Application: $env:IIS_APPLICATION"
+          Write-Host "IIS Application: $env:IIS_APPLICATION"
           Write-Host "App Pool: $appPool"
           Write-Host "Destination: $destination"
           Write-Host "========================================"
@@ -294,7 +272,7 @@ jobs:
 
           try {
 
-              # Check original App Pool state
+              # CHECK ORIGINAL APP POOL STATE
 
               $poolState = (Get-WebAppPoolState -Name $appPool).Value
 
@@ -305,7 +283,7 @@ jobs:
                   throw "Unexpected App Pool state: $poolState"
               }
 
-              # Create offline marker
+              # CREATE OFFLINE MARKER
 
               Write-Host "Creating app_offline.htm..."
 
@@ -313,11 +291,9 @@ jobs:
                   -Value "Application temporarily offline for deployment." `
                   -Encoding UTF8
 
-              # Give ASP.NET Core time to shut down
-
               Start-Sleep -Seconds 5
 
-              # Stop App Pool
+              # STOP APP POOL
 
               if ($wasStarted) {
 
@@ -345,11 +321,9 @@ jobs:
                   Write-Host "App Pool completely stopped."
               }
 
-              # Wait for DLL file handles to release
-
               Start-Sleep -Seconds 5
 
-              # Copy published files
+              # COPY PUBLISHED FILES
 
               Write-Host "========== ROBOCOPY STARTED =========="
 
@@ -364,33 +338,26 @@ jobs:
                   throw "Robocopy failed. Exit code: $copyCode"
               }
 
-              # Reset successful Robocopy exit code
-
-              $global:LASTEXITCODE = 0
-
               Write-Host "Files copied successfully."
-
           }
           catch {
 
               $deploymentError = $_
 
               Write-Host "DEPLOYMENT ERROR: $deploymentError"
-
           }
           finally {
 
-              # Remove offline marker
+              # REMOVE OFFLINE MARKER
 
               if (Test-Path $offlineFile) {
 
                   Remove-Item $offlineFile -Force
 
                   Write-Host "app_offline.htm removed."
-
               }
 
-              # Restore original App Pool state
+              # RESTORE ORIGINAL APP POOL STATE
 
               if ($wasStarted) {
 
@@ -420,7 +387,6 @@ jobs:
                       }
 
                       Write-Host "App Pool successfully restarted."
-
                   }
                   catch {
 
@@ -429,19 +395,13 @@ jobs:
                       }
 
                       Write-Host "APP POOL RESTART ERROR: $_"
-
                   }
-
               }
               else {
 
                   Write-Host "App Pool was originally stopped. Keeping it stopped."
-
               }
-
           }
-
-          # Fail deployment if any operation failed
 
           if ($deploymentError) {
               throw $deploymentError
@@ -451,11 +411,7 @@ jobs:
           Write-Host "IIS DEPLOYMENT SUCCESSFUL"
           Write-Host "========================================"
 
-          $global:LASTEXITCODE = 0
-
-      # --------------------------------------------------
       # 7. FINAL SUMMARY
-      # --------------------------------------------------
 
       - name: Pipeline Summary
         if: always()
@@ -476,5 +432,3 @@ jobs:
           Write-Host "Job Status: $env:JOB_STATUS"
 
           Write-Host "======================================"
-
-          $global:LASTEXITCODE = 0
