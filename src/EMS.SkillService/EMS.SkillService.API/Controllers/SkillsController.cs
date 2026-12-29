@@ -85,6 +85,18 @@ namespace EMS.SkillService.API.Controllers
             return Ok(result);
         }
 
+         [HttpDelete("{id:guid}")]
+        public async Task<IActionResult> DeactivateSkill(
+    Guid id,
+    CancellationToken cancellationToken)
+        {
+            await _deactivateSkillHandler.HandleAsync(
+                id, cancellationToken);
+
+            return NoContent();
+        }
+
+
 
 
 
