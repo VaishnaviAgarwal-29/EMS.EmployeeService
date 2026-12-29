@@ -1,6 +1,8 @@
 <Solution>
   <Folder Name="/src/" />
-  <Folder Name="/src/EMS.ApiGateway/" />
+  <Folder Name="/src/EMS.ApiGateway/">
+    <Project Path="src/EMS.ApiGateway/EMS.ApiGateway/EMS.ApiGateway.csproj" Id="3f7823e9-feed-4cb4-bbb6-5001aff91599" />
+  </Folder>
   <Folder Name="/src/EMS.ClientDemandService/" />
   <Folder Name="/src/EMS.EmployeeService/">
     <Project Path="src/EMS.EmployeeService/EMS.EmployeeService.API/EMS.EmployeeService.API.csproj" />
