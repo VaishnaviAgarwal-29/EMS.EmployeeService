@@ -44,7 +44,9 @@ jobs:
 
     steps:
 
+      # --------------------------------------------------
       # 1. CHECKOUT
+      # --------------------------------------------------
 
       - name: Checkout Selected Service
         uses: actions/checkout@v4
@@ -54,7 +56,9 @@ jobs:
             /src/${{ inputs.service }}/
           sparse-checkout-cone-mode: false
 
+      # --------------------------------------------------
       # 2. DETECT PROJECT
+      # --------------------------------------------------
 
       - name: Detect Selected Project
         shell: powershell
@@ -99,7 +103,9 @@ jobs:
           "PROJECT_PATH=$($project.FullName)" |
               Out-File $env:GITHUB_ENV -Append -Encoding utf8
 
+      # --------------------------------------------------
       # 3. VERIFY .NET SDK
+      # --------------------------------------------------
 
       - name: Verify .NET SDK
         shell: powershell
@@ -120,9 +126,13 @@ jobs:
               throw ".NET 10 SDK is required. Active SDK: $sdk"
           }
 
+          $global:LASTEXITCODE = 0
+
           Write-Host ".NET SDK verification successful."
 
+      # --------------------------------------------------
       # 4. BUILD
+      # --------------------------------------------------
 
       - name: Build Selected Service
         shell: powershell
@@ -141,9 +151,13 @@ jobs:
               throw "Build failed. Exit code: $buildCode"
           }
 
+          $global:LASTEXITCODE = 0
+
           Write-Host "========== BUILD SUCCESSFUL =========="
 
+      # --------------------------------------------------
       # 5. PUBLISH
+      # --------------------------------------------------
 
       - name: Publish Selected Service
         if: ${{ inputs.action == 'Build + Deploy to IIS' }}
@@ -173,12 +187,16 @@ jobs:
               throw "Publish failed. Exit code: $publishCode"
           }
 
+          $global:LASTEXITCODE = 0
+
           "PUBLISH_DIR=$publishDir" |
               Out-File $env:GITHUB_ENV -Append -Encoding utf8
 
           Write-Host "PUBLISH SUCCESSFUL: $publishDir"
 
+      # --------------------------------------------------
       # 6. DEPLOY TO IIS
+      # --------------------------------------------------
 
       - name: Deploy to IIS
         if: ${{ inputs.action == 'Build + Deploy to IIS' }}
@@ -338,13 +356,19 @@ jobs:
                   throw "Robocopy failed. Exit code: $copyCode"
               }
 
+              # RESET ROBOCOPY EXIT CODE
+
+              $global:LASTEXITCODE = 0
+
               Write-Host "Files copied successfully."
+
           }
           catch {
 
               $deploymentError = $_
 
               Write-Host "DEPLOYMENT ERROR: $deploymentError"
+
           }
           finally {
 
@@ -387,6 +411,7 @@ jobs:
                       }
 
                       Write-Host "App Pool successfully restarted."
+
                   }
                   catch {
 
@@ -395,13 +420,18 @@ jobs:
                       }
 
                       Write-Host "APP POOL RESTART ERROR: $_"
+
                   }
               }
               else {
 
                   Write-Host "App Pool was originally stopped. Keeping it stopped."
+
               }
+
           }
+
+          # FAIL IF DEPLOYMENT FAILED
 
           if ($deploymentError) {
               throw $deploymentError
@@ -411,7 +441,13 @@ jobs:
           Write-Host "IIS DEPLOYMENT SUCCESSFUL"
           Write-Host "========================================"
 
+          # RESET FINAL EXIT CODE
+
+          $global:LASTEXITCODE = 0
+
+      # --------------------------------------------------
       # 7. FINAL SUMMARY
+      # --------------------------------------------------
 
       - name: Pipeline Summary
         if: always()
@@ -432,3 +468,5 @@ jobs:
           Write-Host "Job Status: $env:JOB_STATUS"
 
           Write-Host "======================================"
+
+          $global:LASTEXITCODE = 0
