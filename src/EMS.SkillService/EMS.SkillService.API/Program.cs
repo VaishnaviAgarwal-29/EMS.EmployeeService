@@ -1,23 +1,54 @@
+
+
+using EMS.SkillService.API.Exceptions;
+using EMS.SkillService.Application;
+using EMS.SkillService.Infrastructure;
+
 var builder = WebApplication.CreateBuilder(args);
 
-// Add services to the container.
+builder.Services.AddInfrastructure(builder.Configuration);
+builder.Services.AddApplication();
 
 builder.Services.AddControllers();
-// Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
-builder.Services.AddOpenApi();
+
+builder.Services.AddEndpointsApiExplorer();
+builder.Services.AddSwaggerGen();
+
+builder.Services.AddCors(options =>
+{
+    options.AddPolicy("LocalSwagger", policy =>
+    {
+        policy.WithOrigins(
+                "http://localhost:5170",
+                "https://localhost:7186")
+              .AllowAnyHeader()
+              .AllowAnyMethod();
+    });
+});
+
+
+
+builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
+builder.Services.AddProblemDetails();
 
 var app = builder.Build();
 
-// Configure the HTTP request pipeline.
+app.UseExceptionHandler();
+
 if (app.Environment.IsDevelopment())
 {
-    app.MapOpenApi();
+    app.UseSwagger();
+    app.UseSwaggerUI();
 }
+
+app.UseCors("LocalSwagger");
 
 app.UseHttpsRedirection();
 
 app.UseAuthorization();
 
 app.MapControllers();
+
+//app.MapGet("/", () => Results.Redirect("/swagger"));
 
 app.Run();
