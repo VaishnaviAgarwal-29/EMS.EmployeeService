@@ -22,15 +22,6 @@ on:
           - Build Only
           - Build + Deploy to IIS
 
-      iis_application:
-        description: Select IIS Application
-        required: true
-        type: choice
-        options:
-          - EMSPUBLISHEmployeeService
-          - EMSPublishSkillService
-          - gatewayservice
-
 permissions:
   contents: read
 
@@ -44,9 +35,7 @@ jobs:
 
     steps:
 
-      # --------------------------------------------------
       # 1. CHECKOUT
-      # --------------------------------------------------
 
       - name: Checkout Selected Service
         uses: actions/checkout@v4
@@ -56,9 +45,7 @@ jobs:
             /src/${{ inputs.service }}/
           sparse-checkout-cone-mode: false
 
-      # --------------------------------------------------
       # 2. DETECT PROJECT
-      # --------------------------------------------------
 
       - name: Detect Selected Project
         shell: powershell
@@ -80,8 +67,14 @@ jobs:
           }
 
           $project = $projects |
-              Where-Object { $_.Name -eq "$($env:SERVICE).csproj" } |
+              Where-Object { $_.Name -eq "$($env:SERVICE).API.csproj" } |
               Select-Object -First 1
+
+          if (!$project) {
+              $project = $projects |
+                  Where-Object { $_.Name -eq "$($env:SERVICE).csproj" } |
+                  Select-Object -First 1
+          }
 
           if (!$project) {
               $project = $projects |
@@ -103,9 +96,7 @@ jobs:
           "PROJECT_PATH=$($project.FullName)" |
               Out-File $env:GITHUB_ENV -Append -Encoding utf8
 
-      # --------------------------------------------------
       # 3. VERIFY .NET SDK
-      # --------------------------------------------------
 
       - name: Verify .NET SDK
         shell: powershell
@@ -126,13 +117,10 @@ jobs:
               throw ".NET 10 SDK is required. Active SDK: $sdk"
           }
 
-          $global:LASTEXITCODE = 0
-
           Write-Host ".NET SDK verification successful."
+          exit 0
 
-      # --------------------------------------------------
       # 4. BUILD
-      # --------------------------------------------------
 
       - name: Build Selected Service
         shell: powershell
@@ -151,13 +139,160 @@ jobs:
               throw "Build failed. Exit code: $buildCode"
           }
 
-          $global:LASTEXITCODE = 0
-
           Write-Host "========== BUILD SUCCESSFUL =========="
 
-      # --------------------------------------------------
-      # 5. PUBLISH
-      # --------------------------------------------------
+          exit 0
+
+      # 5. GET IIS CONFIGURATION FROM MYSQL
+
+      - name: Load IIS Configuration from MySQL
+        if: ${{ inputs.action == 'Build + Deploy to IIS' }}
+        shell: powershell
+        env:
+          MYSQL_HOST: ${{ vars.MYSQL_HOST }}
+          MYSQL_PORT: ${{ vars.MYSQL_PORT }}
+          MYSQL_DATABASE: ${{ vars.MYSQL_DATABASE }}
+          MYSQL_USER: ${{ secrets.MYSQL_USER }}
+          MYSQL_PASSWORD: ${{ secrets.MYSQL_PASSWORD }}
+          SERVICE: ${{ inputs.service }}
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          Write-Host "========== MYSQL CONFIGURATION LOOKUP =========="
+
+          if ([string]::IsNullOrWhiteSpace($env:MYSQL_HOST)) {
+              throw "MYSQL_HOST is missing from GitHub Variables."
+          }
+
+          if ([string]::IsNullOrWhiteSpace($env:MYSQL_PORT)) {
+              throw "MYSQL_PORT is missing from GitHub Variables."
+          }
+
+          if ([string]::IsNullOrWhiteSpace($env:MYSQL_DATABASE)) {
+              throw "MYSQL_DATABASE is missing from GitHub Variables."
+          }
+
+          if ([string]::IsNullOrWhiteSpace($env:MYSQL_USER)) {
+              throw "MYSQL_USER is missing from GitHub Secrets."
+          }
+
+          if ([string]::IsNullOrWhiteSpace($env:MYSQL_PASSWORD)) {
+              throw "MYSQL_PASSWORD is missing from GitHub Secrets."
+          }
+
+          $readerDir = Join-Path $env:RUNNER_TEMP "EMS-MySqlConfigReader"
+
+          if (Test-Path $readerDir) {
+              Remove-Item $readerDir -Recurse -Force
+          }
+
+          dotnet new console --framework net10.0 --output $readerDir
+
+          if ($LASTEXITCODE -ne 0) {
+              throw "Unable to create MySQL reader project."
+          }
+
+          dotnet add "$readerDir" package MySqlConnector --version 2.4.0
+
+          if ($LASTEXITCODE -ne 0) {
+              throw "Unable to install MySqlConnector."
+          }
+
+          $program = @'
+          using System;
+          using System.IO;
+          using MySqlConnector;
+
+          var builder = new MySqlConnectionStringBuilder
+          {
+              Server = Environment.GetEnvironmentVariable("MYSQL_HOST")!,
+              Port = uint.Parse(Environment.GetEnvironmentVariable("MYSQL_PORT")!),
+              Database = Environment.GetEnvironmentVariable("MYSQL_DATABASE")!,
+              UserID = Environment.GetEnvironmentVariable("MYSQL_USER")!,
+              Password = Environment.GetEnvironmentVariable("MYSQL_PASSWORD")!,
+              ConnectionTimeout = 15
+          };
+
+          await using var connection = new MySqlConnection(builder.ConnectionString);
+          await connection.OpenAsync();
+
+          const string sql = @"
+              SELECT service_name, iis_application, app_pool, deploy_path
+              FROM iis_deploy_config
+              WHERE service_name = @service
+                AND is_active = 1
+              LIMIT 2;";
+
+          await using var command = new MySqlCommand(sql, connection);
+          command.Parameters.AddWithValue("@service",
+              Environment.GetEnvironmentVariable("SERVICE"));
+
+          await using var reader = await command.ExecuteReaderAsync();
+
+          if (!await reader.ReadAsync())
+          {
+              throw new Exception("No active IIS configuration found for selected service.");
+          }
+
+          var serviceName = reader.GetString("service_name");
+          var application = reader.GetString("iis_application");
+          var appPool = reader.GetString("app_pool");
+          var deployPath = reader.GetString("deploy_path");
+
+          if (await reader.ReadAsync())
+          {
+              throw new Exception("Multiple active IIS configurations found for this service.");
+          }
+
+          if (string.IsNullOrWhiteSpace(application) ||
+              string.IsNullOrWhiteSpace(appPool) ||
+              string.IsNullOrWhiteSpace(deployPath))
+          {
+              throw new Exception("IIS configuration contains empty values.");
+          }
+
+          if (serviceName != Environment.GetEnvironmentVariable("SERVICE"))
+          {
+              throw new Exception("Database returned an unexpected service.");
+          }
+
+          var envFile = Environment.GetEnvironmentVariable("GITHUB_ENV")
+              ?? throw new Exception("GITHUB_ENV is missing.");
+
+          static string Escape(string value)
+          {
+              if (value.Contains('\n') || value.Contains('\r'))
+                  throw new Exception("Invalid newline in IIS configuration.");
+
+              return value.Replace("%", "%25");
+          }
+
+          await File.AppendAllTextAsync(envFile,
+              $"IIS_APPLICATION={Escape(application)}{Environment.NewLine}" +
+              $"IIS_APP_POOL={Escape(appPool)}{Environment.NewLine}" +
+              $"IIS_DESTINATION={Escape(deployPath)}{Environment.NewLine}");
+
+          Console.WriteLine("MySQL connection successful.");
+          Console.WriteLine($"Selected Service: {serviceName}");
+          Console.WriteLine($"IIS Application: {application}");
+          Console.WriteLine($"App Pool: {appPool}");
+          Console.WriteLine($"Deployment Path: {deployPath}");
+          '@
+
+          Set-Content -Path (Join-Path $readerDir "Program.cs") `
+              -Value $program -Encoding UTF8
+
+          dotnet run --project "$readerDir" --configuration Release
+
+          if ($LASTEXITCODE -ne 0) {
+              throw "MySQL IIS configuration lookup failed."
+          }
+
+          Write-Host "========== MYSQL LOOKUP SUCCESSFUL =========="
+
+          exit 0
+
+      # 6. PUBLISH
 
       - name: Publish Selected Service
         if: ${{ inputs.action == 'Build + Deploy to IIS' }}
@@ -181,80 +316,43 @@ jobs:
               --no-build `
               --output $publishDir
 
-          $publishCode = $LASTEXITCODE
-
-          if ($publishCode -ne 0) {
-              throw "Publish failed. Exit code: $publishCode"
+          if ($LASTEXITCODE -ne 0) {
+              throw "Publish failed."
           }
-
-          $global:LASTEXITCODE = 0
 
           "PUBLISH_DIR=$publishDir" |
               Out-File $env:GITHUB_ENV -Append -Encoding utf8
 
           Write-Host "PUBLISH SUCCESSFUL: $publishDir"
 
-      # --------------------------------------------------
-      # 6. DEPLOY TO IIS
-      # --------------------------------------------------
+          exit 0
+
+      # 7. DEPLOY TO IIS USING MYSQL CONFIGURATION
 
       - name: Deploy to IIS
         if: ${{ inputs.action == 'Build + Deploy to IIS' }}
         shell: powershell
         env:
           SERVICE: ${{ inputs.service }}
-          IIS_APPLICATION: ${{ inputs.iis_application }}
-
-          IIS_EMPLOYEE_PATH: ${{ vars.IIS_EMPLOYEE_PATH }}
-          IIS_SKILL_PATH: ${{ vars.IIS_SKILL_PATH }}
-          IIS_GATEWAY_PATH: ${{ vars.IIS_GATEWAY_PATH }}
-
         run: |
           $ErrorActionPreference = "Stop"
 
-          # SERVICE AND IIS MAPPING
+          Write-Host "========== IIS DEPLOYMENT VALIDATION =========="
 
-          switch ($env:SERVICE) {
-
-              "EMS.EmployeeService" {
-
-                  if ($env:IIS_APPLICATION -ne "EMSPUBLISHEmployeeService") {
-                      throw "EmployeeService must deploy to EMSPUBLISHEmployeeService."
-                  }
-
-                  $destination = $env:IIS_EMPLOYEE_PATH
-                  $appPool = "EMSEmployeeServicePool"
-              }
-
-              "EMS.SkillService" {
-
-                  if ($env:IIS_APPLICATION -ne "EMSPublishSkillService") {
-                      throw "SkillService must deploy to EMSPublishSkillService."
-                  }
-
-                  $destination = $env:IIS_SKILL_PATH
-                  $appPool = "EMSSkillServicePool"
-              }
-
-              "EMS.ApiGateway" {
-
-                  if ($env:IIS_APPLICATION -ne "gatewayservice") {
-                      throw "API Gateway must deploy to gatewayservice."
-                  }
-
-                  $destination = $env:IIS_GATEWAY_PATH
-                  $appPool = "EMSGatewayPool"
-              }
-
-              default {
-                  throw "Invalid service selected: $env:SERVICE"
-              }
-          }
-
-          # VALIDATE PATHS
+          $destination = $env:IIS_DESTINATION
+          $appPool = $env:IIS_APP_POOL
+          $iisApplication = $env:IIS_APPLICATION
 
           if ([string]::IsNullOrWhiteSpace($destination)) {
-              throw "IIS destination path is empty."
+              throw "IIS destination is empty."
+          }
+
+          if ([string]::IsNullOrWhiteSpace($appPool)) {
+              throw "IIS App Pool is empty."
+          }
+
+          if ([string]::IsNullOrWhiteSpace($iisApplication)) {
+              throw "IIS application is empty."
           }
 
           if (!(Test-Path $destination -PathType Container)) {
@@ -265,23 +363,20 @@ jobs:
               throw "Publish directory not found: $env:PUBLISH_DIR"
           }
 
-          Write-Host "Running as:"
-          whoami
-
-          # LOAD IIS MODULE
-
           Import-Module WebAdministration -ErrorAction Stop
 
           if (!(Test-Path "IIS:\AppPools\$appPool")) {
               throw "IIS App Pool not found: $appPool"
           }
 
+          Write-Host "Running as:"
+          whoami
+
           Write-Host "========================================"
-          Write-Host "IIS DEPLOYMENT STARTED"
-          Write-Host "Service: $env:SERVICE"
-          Write-Host "IIS Application: $env:IIS_APPLICATION"
-          Write-Host "App Pool: $appPool"
-          Write-Host "Destination: $destination"
+          Write-Host "SERVICE: $env:SERVICE"
+          Write-Host "IIS APPLICATION: $iisApplication"
+          Write-Host "APP POOL: $appPool"
+          Write-Host "DESTINATION: $destination"
           Write-Host "========================================"
 
           $wasStarted = $false
@@ -352,13 +447,11 @@ jobs:
 
               Write-Host "Robocopy Exit Code: $copyCode"
 
+              # ROBOCOPY 0-7 ARE SUCCESSFUL RESULTS
+
               if ($copyCode -ge 8) {
                   throw "Robocopy failed. Exit code: $copyCode"
               }
-
-              # RESET ROBOCOPY EXIT CODE
-
-              $global:LASTEXITCODE = 0
 
               Write-Host "Files copied successfully."
 
@@ -374,11 +467,22 @@ jobs:
 
               # REMOVE OFFLINE MARKER
 
-              if (Test-Path $offlineFile) {
+              try {
 
-                  Remove-Item $offlineFile -Force
+                  if (Test-Path $offlineFile) {
+                      Remove-Item $offlineFile -Force
+                      Write-Host "app_offline.htm removed."
+                  }
 
-                  Write-Host "app_offline.htm removed."
+              }
+              catch {
+
+                  if (!$deploymentError) {
+                      $deploymentError = $_
+                  }
+
+                  Write-Host "OFFLINE FILE CLEANUP ERROR: $_"
+
               }
 
               # RESTORE ORIGINAL APP POOL STATE
@@ -422,6 +526,7 @@ jobs:
                       Write-Host "APP POOL RESTART ERROR: $_"
 
                   }
+
               }
               else {
 
@@ -431,8 +536,6 @@ jobs:
 
           }
 
-          # FAIL IF DEPLOYMENT FAILED
-
           if ($deploymentError) {
               throw $deploymentError
           }
@@ -441,13 +544,9 @@ jobs:
           Write-Host "IIS DEPLOYMENT SUCCESSFUL"
           Write-Host "========================================"
 
-          # RESET FINAL EXIT CODE
+          exit 0
 
-          $global:LASTEXITCODE = 0
-
-      # --------------------------------------------------
-      # 7. FINAL SUMMARY
-      # --------------------------------------------------
+      # 8. FINAL SUMMARY
 
       - name: Pipeline Summary
         if: always()
@@ -455,7 +554,6 @@ jobs:
         env:
           SERVICE: ${{ inputs.service }}
           ACTION: ${{ inputs.action }}
-          IIS_APPLICATION: ${{ inputs.iis_application }}
           JOB_STATUS: ${{ job.status }}
         run: |
           Write-Host "======================================"
@@ -465,8 +563,10 @@ jobs:
           Write-Host "Service: $env:SERVICE"
           Write-Host "Action: $env:ACTION"
           Write-Host "IIS Application: $env:IIS_APPLICATION"
+          Write-Host "App Pool: $env:IIS_APP_POOL"
+          Write-Host "Deployment Path: $env:IIS_DESTINATION"
           Write-Host "Job Status: $env:JOB_STATUS"
 
           Write-Host "======================================"
 
-          $global:LASTEXITCODE = 0
+          exit 0
